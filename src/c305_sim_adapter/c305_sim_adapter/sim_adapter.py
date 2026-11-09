@@ -21,10 +21,9 @@ class C305SimAdapter(Node):
     def __init__(self):
         super().__init__('c305_sim_adapter')
 
-        self.wheelbase = float(self.declare_parameter('wheelbase', 1.152).value)
+        self.wheelbase = float(self.declare_parameter('wheelbase', 0.82).value)
         self.track_width = float(
-            self.declare_parameter('track_width', 0.902).value)
-        self.steer_gain = float(self.declare_parameter('steer_gain', 0.5).value)
+            self.declare_parameter('track_width', 0.75).value)
         self.max_steering_angle = float(
             self.declare_parameter('max_steering_angle', 0.5).value)
         self.max_forward_speed = float(
@@ -44,8 +43,8 @@ class C305SimAdapter(Node):
 
         if self.wheelbase <= 0.0 or self.track_width <= 0.0:
             raise ValueError('wheelbase and track_width must be positive')
-        if self.steer_gain <= 0.0 or self.max_steering_angle <= 0.0:
-            raise ValueError('steer_gain and max_steering_angle must be positive')
+        if self.max_steering_angle <= 0.0:
+            raise ValueError('max_steering_angle must be positive')
         if self.feedback_rate <= 0.0 or self.command_timeout <= 0.0:
             raise ValueError('feedback_rate and command_timeout must be positive')
 
@@ -79,7 +78,6 @@ class C305SimAdapter(Node):
             'c305 simulation adapter started: '
             f'wheelbase={self.wheelbase:.3f} m, '
             f'track={self.track_width:.3f} m, '
-            f'steer_gain={self.steer_gain:.3f}, '
             f'max_steer={math.degrees(self.max_steering_angle):.2f} deg, '
             f'timeout={self.command_timeout:.2f} s')
 
@@ -121,12 +119,10 @@ class C305SimAdapter(Node):
             steering_rad, -self.max_steering_angle,
             self.max_steering_angle)
 
-        # This is intentionally NOT the standard Twist yaw-rate formula.
-        # cmd_vel_to_ackermann.py interprets angular.z as steering control input:
-        # center steering angle = steer_gain * angular.z.
+        # /cmd_vel follows the standard body yaw-rate convention used by Nav2.
         command = Twist()
         command.linear.x = velocity
-        command.angular.z = steering_rad / self.steer_gain
+        command.angular.z = velocity * math.tan(steering_rad) / self.wheelbase
         self.cmd_pub.publish(command)
 
     def _on_odom(self, msg: Odometry) -> None:

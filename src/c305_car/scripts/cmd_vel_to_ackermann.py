@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""把 /cmd_vel 转换成阿克曼转向指令。
+"""把标准车体速度 /cmd_vel 转换成阿克曼转向指令。
 
 订阅:
   /cmd_vel                     geometry_msgs/Twist
@@ -10,12 +10,12 @@
   /ackermann_cmd_vel             geometry_msgs/Twist
                                  交给 diff_drive_controller 驱动后轮
 
-映射关系:
-  前轮转角 delta = clamp(steer_gain * angular.z, -max, +max)
-  后轮角速度  omega = linear.x * tan(delta) / wheelbase
+输入 angular.z 是标准偏航角速度（rad/s），不是转角命令：
+  delta = atan(wheelbase * angular.z / linear.x)
+左右前轮按 Ackermann 几何分别计算；静止时禁止原地打转。
 
 这样任何发布 /cmd_vel 的键盘遥控节点（teleop_twist_keyboard 等）
-都会带动前轮转向；只按左右键（linear.x = 0）时前轮也会原地打方向。
+都会带动车辆按阿克曼几何转向，不会产生原地旋转命令。
 """
 
 import math
@@ -31,13 +31,13 @@ class CmdVelToAckermann(Node):
     def __init__(self):
         super().__init__('cmd_vel_to_ackermann')
 
-        # 与 urdf/c305_car.urdf.xacro 保持一致；修改 L / W 后需同步这里。
-        self.wheelbase = self.declare_parameter('wheelbase', 1.152).value
-        self.track_width = self.declare_parameter('track_width', 0.902).value
+        # 与实车标定尺寸及 urdf/c305_car.urdf.xacro 保持一致。
+        self.wheelbase = self.declare_parameter('wheelbase', 0.82).value
+        self.track_width = self.declare_parameter('track_width', 0.75).value
         self.max_steering_angle = self.declare_parameter(
             'max_steering_angle', 0.5).value
-        # angular.z = 1.0 时对应的前轮转角（rad）
-        self.steer_gain = self.declare_parameter('steer_gain', 0.5).value
+        self.max_wheel_steering_angle = self.declare_parameter(
+            'max_wheel_steering_angle', 0.60).value
         # 是否按内外轮差角（阿克曼）分别计算左右前轮
         self.use_ackermann = self.declare_parameter('ackermann', True).value
 
@@ -60,8 +60,11 @@ class CmdVelToAckermann(Node):
 
     def on_cmd_vel(self, msg):
         velocity = msg.linear.x
-        delta = self._clamp(
-            self.steer_gain * msg.angular.z, self.max_steering_angle)
+        if abs(velocity) > 1e-3:
+            delta = math.atan(self.wheelbase * msg.angular.z / velocity)
+        else:
+            delta = 0.0
+        delta = self._clamp(delta, self.max_steering_angle)
 
         if self.use_ackermann and abs(delta) > 1e-4:
             # 以车体后轴中心为参考的转弯半径（带符号，左转为正）
@@ -75,8 +78,8 @@ class CmdVelToAckermann(Node):
 
         steer_msg = Float64MultiArray()
         steer_msg.data = [
-            self._clamp(delta_left, self.max_steering_angle),
-            self._clamp(delta_right, self.max_steering_angle),
+            self._clamp(delta_left, self.max_wheel_steering_angle),
+            self._clamp(delta_right, self.max_wheel_steering_angle),
         ]
         self.steer_pub.publish(steer_msg)
 

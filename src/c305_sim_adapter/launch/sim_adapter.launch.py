@@ -10,9 +10,8 @@ def generate_launch_description():
             name='c305_sim_adapter',
             parameters=[{
                 'use_sim_time': True,
-                'wheelbase': 1.152,
-                'track_width': 0.902,
-                'steer_gain': 0.5,
+                'wheelbase': 0.82,
+                'track_width': 0.75,
                 'max_steering_angle': 0.5,
                 'max_forward_speed': 0.70,
                 'max_reverse_speed': 0.12,

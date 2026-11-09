@@ -162,11 +162,11 @@ def generate_launch_description():
         executable='cmd_vel_to_ackermann.py',
         name='cmd_vel_to_ackermann',
         parameters=[{
-            # 与 urdf/c305_car.urdf.xacro 的 L / W 推导值保持一致
-            'wheelbase': 1.152,           # 2 * wheel_x
-            'track_width': 0.902,         # 2 * wheel_y
-            'max_steering_angle': 0.5,    # 转向关节限位
-            'steer_gain': 0.5,            # angular.z=1.0 -> 0.5 rad
+            # 实车标定尺寸；与 urdf/c305_car.urdf.xacro 保持一致
+            'wheelbase': 0.82,            # 2 * wheel_x
+            'track_width': 0.75,          # 2 * wheel_y
+            'max_steering_angle': 0.5,    # 最大中心转角
+            'max_wheel_steering_angle': 0.60,
             'ackermann': True,
         }],
         condition=IfCondition(steering_bridge_enabled),
@@ -181,9 +181,8 @@ def generate_launch_description():
         name='c305_sim_adapter',
         parameters=[{
             'use_sim_time': use_sim_time,
-            'wheelbase': 1.152,
-            'track_width': 0.902,
-            'steer_gain': 0.5,
+            'wheelbase': 0.82,
+            'track_width': 0.75,
             'max_steering_angle': 0.5,
             'max_forward_speed': 0.70,
             'max_reverse_speed': 0.12,
@@ -191,6 +190,22 @@ def generate_launch_description():
             'publish_vehicle_state': True,
         }],
         condition=IfCondition(sim_adapter_enabled),
+        output='screen',
+    )
+
+    # Gazebo derives angular-velocity and acceleration covariance from the
+    # sensor noise model. Add an explicit orientation covariance before
+    # exposing the standard /imu interface used by localization and EKF nodes.
+    imu_conditioner = Node(
+        package='c305_sim_adapter',
+        executable='imu_conditioner',
+        name='imu_conditioner',
+        parameters=[{
+            'use_sim_time': use_sim_time,
+            'input_topic': '/imu/raw',
+            'output_topic': '/imu',
+            'orientation_stddev': [0.01, 0.01, 0.02],
+        }],
         output='screen',
     )
 
@@ -240,5 +255,6 @@ def generate_launch_description():
         load_controllers,
         steering_bridge,
         sim_adapter,
+        imu_conditioner,
         rviz2,
     ])

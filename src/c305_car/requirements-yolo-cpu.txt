@@ -1,0 +1,8 @@
+--extra-index-url https://download.pytorch.org/whl/cpu
+torch==2.5.1+cpu
+torchvision==0.20.1+cpu
+numpy<2
+opencv-python>=4.8.1.78
+typing-extensions>=4.4.0
+ultralytics==8.3.91
+lap>=0.5.12

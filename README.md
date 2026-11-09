@@ -14,7 +14,7 @@
 | 项目 | 内容 |
 |---|---|
 | 驱动方式 | 后轮差速驱动 + 前轮阿克曼转向（双层关节） |
-| 传感器 | 1 个 360° 16 线 3D 激光雷达（附带 `/scan` 兼容输出）+ 4 个 150° 广角相机 |
+| 传感器 | 1 个 360° 16 线 3D 激光雷达（附带 `/scan`）+ 4 个 150° 广角相机 + 1 个 IMU |
 | 控制接口 | `ros2_control`（`gazebo_ros2_control` 硬件插件） |
 | 可视化 | rviz2 / Gazebo GUI |
 | 模型格式 | URDF 由 `xacro` 生成 |
@@ -387,7 +387,28 @@ ros2 run rqt_image_view rqt_image_view
 ros2 run rviz2 rviz2    # 添加 Image 显示，话题选 /camera_front/image_raw
 ```
 
-### 7.3 GNSS 天线
+### 7.3 IMU
+
+| 参数 | 值 |
+|---|---|
+| 标准话题 | `/imu`（原始插件输出为 `/imu/raw`） |
+| 类型 | `sensor_msgs/Imu` |
+| `frame_id` | `imu_link` |
+| 安装位姿 | 相对 `base_link`: xyz=`0.78 -0.14 0.45`, rpy=`0 0 0` |
+| 配置更新率 | 100 Hz（实际频率受 Gazebo 实时因子影响） |
+| 角速度噪声 | 每轴 σ = 0.0002 rad/s |
+| 线加速度噪声 | 每轴 σ = 0.01 m/s² |
+| 姿态标准差 | roll/pitch=0.01 rad，yaw=0.02 rad |
+
+`/imu` 的三类协方差均明确设置：角速度和线加速度协方差由 Gazebo
+噪声方差生成，姿态协方差由 `imu_conditioner` 写入。
+
+```bash
+ros2 topic echo /imu --once
+ros2 topic hz /imu
+```
+
+### 7.4 GNSS 天线
 
 模型包含定位天线外观（`gnss_antenna_link`），但**没有 GNSS 传感器插件**。
 如需输出定位数据，可在该 link 下添加 `libgazebo_ros_gps_sensor.so` 插件。

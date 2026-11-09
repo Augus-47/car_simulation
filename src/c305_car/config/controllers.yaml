@@ -6,9 +6,8 @@
 #   前轮自转（wheel_front_*_joint）为被动随动关节，不归任何控制器管
 #
 # 尺寸对应 urdf/c305_car.urdf.xacro：
-#   wheel_separation = 2 * wheel_y = 2 * 0.41 * W = 0.902 m
-#   wheel_radius     = 0.5 * 0.225 * L = 0.180 m
-# 修改 L / W 后记得同步这两个值。
+#   wheel_separation = 实测轮距 = 0.750 m
+#   wheel_radius     = 实测轮胎直径 0.350 m / 2 = 0.175 m
 controller_manager:
   ros__parameters:
     update_rate: 100   # Hz
@@ -28,8 +27,8 @@ diff_drive_controller:
   ros__parameters:
     left_wheel_names: ["wheel_rear_left_joint"]
     right_wheel_names: ["wheel_rear_right_joint"]
-    wheel_separation: 0.902
-    wheel_radius: 0.180
+    wheel_separation: 0.750
+    wheel_radius: 0.175
     # 左右轮半径为 0 时表示两轮半径相同；如需补偿可分别填写
     wheel_separation_multiplier: 1.0
     left_wheel_radius_multiplier: 1.0

@@ -7,63 +7,66 @@
     <!--   W：底盘左右方向宽度（y 轴）                                        -->
     <!--   以后只需要改这两个值，整车按比例整体缩放                            -->
     <!-- ================================================================== -->
-    <xacro:property name="L" value="1.60"/>
-    <xacro:property name="W" value="1.10"/>
+    <!-- 实车标定尺寸，均包含轮胎和防撞梁。 -->
+    <xacro:property name="vehicle_length" value="1.44"/>
+    <xacro:property name="vehicle_width"  value="0.88"/>
+    <xacro:property name="wheelbase"      value="0.82"/>
+    <xacro:property name="track_width"    value="0.75"/>
 
     <!-- ================================================================== -->
     <!-- 一、黑色底盘（已把中央底部防护罩并进来，合并为一个整体）                  -->
     <!-- ================================================================== -->
-    <xacro:property name="chassis_thickness"        value="${0.19*L}"/>  <!-- 再向下加高到 0.304，顶面仍贴平台底面 -->
+    <xacro:property name="chassis_thickness"        value="0.19"/>
     <xacro:property name="chassis_ground_clearance" value="0.10"/>        <!-- 底面距地 10cm -->
     <xacro:property name="chassis_z" value="${chassis_ground_clearance + chassis_thickness/2}"/> <!-- 中心高度 0.252，z 0.100~0.404 -->
-    <xacro:property name="chassis_width"     value="${0.675*W - 0.10}"/> <!-- 0.6425，距车轮内缘各 5cm -->
+    <xacro:property name="chassis_width"     value="0.54"/>
 
     <!-- ================================================================== -->
     <!-- 二、白色车身外壳                                                      -->
     <!-- ================================================================== -->
     <!-- 上层平台 -->
-    <xacro:property name="platform_length"    value="${0.94*L}"/>  <!-- 参考 1.50 -->
-    <xacro:property name="platform_width"     value="${0.93*W}"/>  <!-- 参考 1.02 -->
+    <xacro:property name="platform_length"    value="1.20"/>
+    <xacro:property name="platform_width"     value="0.76"/>
     <xacro:property name="platform_thickness" value="0.06"/>
-    <xacro:property name="platform_z"         value="${0.27*L}"/>  <!-- 中心高度，参考 0.43 -->
+    <xacro:property name="platform_z"         value="0.32"/>
     <xacro:property name="platform_top_z"     value="${platform_z + platform_thickness/2}"/>
     <!-- 前后面板：倾斜边（沿斜面方向）收短，只保留上层平台顶面以上的部分；
          下沿刚好落在平台顶面上。宽度按车轮内缘左右各留 5cm。 -->
     <xacro:property name="panel_tilt"      value="0.3"/>           <!-- 倾斜角 rad -->
-    <xacro:property name="panel_length"    value="${0.12*L}"/>     <!-- 沿斜面长度，约 0.19m（原 0.30） -->
-    <xacro:property name="panel_width"     value="${W}"/> <!-- 约 0.64m，距车轮内缘各 5cm -->
+    <xacro:property name="panel_length"    value="0.17"/>
+    <xacro:property name="panel_width"     value="${platform_width}"/>
     <xacro:property name="panel_thickness" value="0.05"/>
     <!-- 下沉量：让面板下表面在「平台外沿处」正好与平台顶面齐平，从侧面看不到缝。
          = (l/2)·sinθ + (l/2 - 0.03)·tanθ，其中 0.03 是面板相对平台外沿的前后偏移 -->
     <xacro:property name="panel_sink" value="${(panel_length/2)*math.sin(panel_tilt) + (panel_length/2 - 0.03)*math.tan(panel_tilt)}"/>
     <xacro:property name="panel_z" value="${platform_top_z + (panel_length/2)*math.sin(panel_tilt) + (panel_thickness/2)*math.cos(panel_tilt) - panel_sink}"/>
     <!-- 左右侧板：顶面对齐平台顶面，底面抬高到车轮顶点以上 2cm，避免与车轮相交 -->
-    <xacro:property name="side_length"    value="${0.84*L}"/>      <!-- 参考 1.35 -->
-    <xacro:property name="side_width"     value="${0.09*W}"/>      <!-- 参考 0.10 -->
+    <xacro:property name="side_length"    value="1.10"/>
+    <xacro:property name="side_width"     value="0.06"/>
     <xacro:property name="side_top_z"     value="${platform_top_z}"/>          <!-- 0.462 -->
     <xacro:property name="side_clearance" value="0.02"/>                        <!-- 离轮顶 2cm -->
     <!-- 车轮顶 z = 车轮中心(半径) + 半径 = 2 × 0.225L/2 = 0.225L（轮胎半径沿宽度不变，取最高点） -->
-    <xacro:property name="side_bottom_z"  value="${0.225*L + side_clearance}"/> <!-- 0.380 -->
+    <xacro:property name="side_bottom_z"  value="${wheel_diameter + side_clearance}"/>
     <xacro:property name="side_height"    value="${side_top_z - side_bottom_z}"/> <!-- 0.082 -->
     <xacro:property name="side_z"         value="${(side_top_z + side_bottom_z)/2}"/>
-    <xacro:property name="side_y"         value="${0.43*W}"/>      <!-- 参考 0.47 -->
+    <xacro:property name="side_y"         value="0.35"/>
 
     <!-- ================================================================== -->
     <!-- 三、前后防撞梁                                                        -->
     <!-- ================================================================== -->
-    <xacro:property name="bumper_length" value="${0.95*W}"/>       <!-- 参考 1.05 -->
+    <xacro:property name="bumper_length" value="${vehicle_width}"/>
     <xacro:property name="bumper_cross"  value="0.07"/>
     <xacro:property name="bumper_z"      value="0.15"/>
-    <xacro:property name="bumper_x"      value="${0.56*L}"/>       <!-- 参考 0.90 -->
+    <xacro:property name="bumper_x"      value="${vehicle_length/2 - bumper_cross/2}"/>
 
     <!-- ================================================================== -->
     <!-- 四、四个越野车轮                                                      -->
     <!-- ================================================================== -->
-    <xacro:property name="wheel_diameter" value="${0.225*L}"/>     <!-- 参考 0.36 -->
+    <xacro:property name="wheel_diameter" value="0.35"/>
     <xacro:property name="wheel_radius"   value="${wheel_diameter/2}"/>
-    <xacro:property name="wheel_width"    value="${0.145*W}"/>     <!-- 参考 0.16 -->
-    <xacro:property name="wheel_x"        value="${0.36*L}"/>      <!-- 前后轮中心 x，参考 0.58 -->
-    <xacro:property name="wheel_y"        value="${0.41*W}"/>      <!-- 左右轮中心 y，参考 0.45 -->
+    <xacro:property name="wheel_width"    value="0.12"/>
+    <xacro:property name="wheel_x"        value="${wheelbase/2}"/>
+    <xacro:property name="wheel_y"        value="${track_width/2}"/>
     <xacro:property name="hub_radius"     value="0.10"/>
     <xacro:property name="hub_width"      value="0.04"/>
     <xacro:property name="mount_length"   value="0.12"/>           <!-- 悬挂支撑 -->
@@ -420,7 +423,8 @@
             <child link="${name}_link"/>
             <origin xyz="${x} ${y} 0" rpy="0 0 0"/>
             <axis xyz="0 0 1"/>
-            <limit lower="-0.5" upper="0.5" effort="200" velocity="1.0"/>
+            <!-- 中心转角 0.5rad 时，内侧轮需要约 0.588rad。 -->
+            <limit lower="-0.60" upper="0.60" effort="200" velocity="1.0"/>
             <dynamics damping="1.0" friction="0.0"/>
         </joint>
     </xacro:macro>
@@ -870,7 +874,7 @@
             </imu>
             <plugin name="imu_controller" filename="libgazebo_ros_imu_sensor.so">
                 <ros>
-                    <remapping>~/out:=imu</remapping>
+                    <remapping>~/out:=imu/raw</remapping>
                 </ros>
                 <frame_name>imu_link</frame_name>
                 <initial_orientation_as_reference>false</initial_orientation_as_reference>
