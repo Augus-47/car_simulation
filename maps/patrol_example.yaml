@@ -1,0 +1,7 @@
+# Four inspection poses selected in RViz, in execution order.
+frame_id: map
+waypoints:
+  - {x: 9.073437, y: -2.818129, yaw_deg: -82.792040}
+  - {x: 5.619640, y: -13.145254, yaw_deg: 171.674500}
+  - {x: -4.586870, y: -8.902012, yaw_deg: 83.683974}
+  - {x: -0.265257, y: -0.092607, yaw_deg: 25.083051}

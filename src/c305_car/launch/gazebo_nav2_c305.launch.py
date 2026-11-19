@@ -15,7 +15,6 @@ def generate_launch_description():
     nav2_share = get_package_share_directory('nav2_bringup')
     use_sim_time = LaunchConfiguration('use_sim_time')
     gui = LaunchConfiguration('gui')
-    rviz = LaunchConfiguration('rviz')
     params_file = os.path.join(
         car_share, 'config', 'nav2_c305_ackermann.yaml')
     rewritten_params = RewrittenYaml(
@@ -64,7 +63,8 @@ def generate_launch_description():
         name='map_server',
         output='screen',
         parameters=[{
-            'yaml_filename': os.path.join(car_share, 'maps', 'park', 'park.yaml'),
+            'yaml_filename': os.path.join(
+                car_share, 'maps', 'map4', 'map4.yaml'),
             'frame_id': 'map',
             'use_sim_time': use_sim_time,
         }],

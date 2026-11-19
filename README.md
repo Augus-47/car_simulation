@@ -1,808 +1,1175 @@
-# c305_car 四轮阿克曼小车仿真 — 操作文档
+# C305 阿克曼小车 ROS 2 仿真系统
 
-与 `auto_driving` 对接时的话题、消息、frame 和 `VehicleState` 单位以项目根目录
-`INTERFACE_CONTRACT.md` 为准。
+本项目基于 **Ubuntu 22.04、ROS 2 Humble 和 Gazebo Classic 11**，用于在 Gazebo 中验证 C305 四轮阿克曼小车的底盘控制、传感器、建图、定位、规划、路径跟踪和导航功能。
 
-本文档面向本项目的使用者，覆盖环境准备、编译、启动、控制、传感器、参数修改和常见问题。
+项目遵循以下边界：
 
----
+- `auto_driving` 是真实小车算法源码，只编译和调用，不为仿真修改其源码。
+- Gazebo 模型、仿真传感器、地图、参数、接口转换和统一启动入口都放在 `car_simulation`。
+- 仿真模式不启动真实雷达、真实相机、串口 IMU、CAN 等硬件驱动。
+- 手动控制、路径跟踪和 Nav2 同一时间只允许一个控制源。
 
-## 1. 项目简介
+## 1. 当前功能
 
-`c305_car` 是一个基于 **ROS 2 Humble + Gazebo Classic 11** 的四轮小车仿真包，包含：
+| 模块 | 当前能力 | 主要接口 |
+|---|---|---|
+| 车辆模型 | 四轮车辆、前轮阿克曼转向、后轮驱动 | URDF/Xacro、Gazebo |
+| 底盘控制 | 标准 `Twist` 转阿克曼转向和后轮差速 | `/cmd_vel` |
+| 实车接口适配 | `VehicleState` 控制与反馈 | `/control_cmd`、`/vehicle_info` |
+| 里程计 | Gazebo 底盘里程计和 TF | `/odom`、`odom -> base_link` |
+| 激光雷达 | 3D 点云和 2D 扫描 | `/rslidar_points`、`/scan` |
+| 相机 | 前、后、左、右四路图像 | `/camera_*/image_raw` |
+| IMU | 原始数据和带协方差的标准输出 | `/imu/raw`、`/imu` |
+| 传感器同步 | 前相机与 3D 点云近似时间同步 | `/sync/image`、`/sync/points` |
+| 手动驾驶 | 键盘控制前进、后退和转向 | `teleop_twist_keyboard` |
+| 自动规划 | HyaStar 基于静态地图进行单次全局规划 | `/goal_pose`、`/planning/global_path` |
+| 路径跟踪 | `simple_follow_node` 跟踪规划路径 | `/planning/global_path`、`/control_cmd` |
+| 激光避障 | 激光障碍检测 | `/scan`、`/obstacle_detect` |
+| SLAM | `slam_toolbox` 在线建图 | `/scan`、`map -> odom` |
+| 定位导航 | AMCL + Nav2，提供全局/局部代价地图 | `/map`、`/navigate_to_pose`、`/global_costmap/costmap`、`/local_costmap/costmap` |
+| 目标检测 | 可选 YOLO 前相机检测 | `/camera_front/image_raw` |
+| 定点巡航 | 从 YAML 读取点位，通过 Nav2 依次到达并停留 5 秒 | `/follow_waypoints` |
 
-| 项目 | 内容 |
-|---|---|
-| 驱动方式 | 后轮差速驱动 + 前轮阿克曼转向（双层关节） |
-| 传感器 | 1 个 360° 16 线 3D 激光雷达（附带 `/scan`）+ 4 个 150° 广角相机 + 1 个 IMU |
-| 控制接口 | `ros2_control`（`gazebo_ros2_control` 硬件插件） |
-| 可视化 | rviz2 / Gazebo GUI |
-| 模型格式 | URDF 由 `xacro` 生成 |
+车辆关键参数：
 
-主要文件：
+| 参数 | 数值 |
+|---|---:|
+| 整车长度 | `1.44 m` |
+| 整车宽度 | `0.88 m` |
+| 轴距 | `0.82 m` |
+| 轮距 | `0.75 m` |
+| 最大中心转角 | `0.5 rad`，约 `28.65°` |
+| 最小转弯半径 | 约 `2.11 m` |
 
+## 2. 系统结构
+
+```text
+                         ┌──────────────────────────────┐
+                         │ auto_driving 算法（只读使用） │
+                         │ HyaStar / 路径跟踪 / 激光避障 │
+                         └──────────────┬───────────────┘
+                                        │ /control_cmd
+                                        ▼
+                               c305_sim_adapter
+                                        │ /cmd_vel
+                                        ▼
+键盘 / Nav2 ── /cmd_vel ──> cmd_vel_to_ackermann
+                                        │
+                     ┌──────────────────┴──────────────────┐
+                     ▼                                     ▼
+          /ackermann_cmd_vel                  /steering_controller/commands
+                     │                                     │
+                     └──────────> Gazebo 车辆 <────────────┘
+                                        │
+                 /odom /scan /imu /camera_* /rslidar_points
 ```
+
+统一启动入口：
+
+```text
+src/c305_car/launch/system_bringup.launch.py
+```
+
+### 2.1 项目目录总览
+
+```text
+car_simulation/
+├── .vscode/                         # VS Code 工作区配置
+├── docs/                            # 分步验证文档、巡航记录和 TF 关系图
+├── maps/                            # 巡航任务使用的地图副本、点云和任务 YAML
+├── scripts/                         # 环境安装、编译、巡航及系统检查脚本
+├── src/                             # ROS 2 源码空间
+│   ├── c305_car/                    # 车辆模型、Gazebo、Nav2、SLAM 等主体仿真包
+│   ├── c305_sim_adapter/            # 实车算法接口到仿真接口的适配包
+│   └── car_msg/                     # 项目自定义 ROS 2 消息包
+├── build/                           # colcon 构建中间文件，自动生成
+├── install/                         # 编译后的 ROS 2 安装空间，自动生成
+├── log/                             # colcon 构建日志，自动生成
+├── INTERFACE_CONTRACT.md             # 仿真与真实算法间的话题、消息和单位约定
+├── README.md                        # 项目功能、启动、调试和故障排查说明
+└── 定点巡航使用说明.md              # YAML 多点巡航的独立操作说明
+```
+
+根目录各文件夹的作用：
+
+| 目录 | 作用 | 使用说明 |
+|---|---|---|
+| `.vscode/` | 保存 VS Code 对本工作区的编辑器配置 | 只影响开发环境，不参与 ROS 2 运行 |
+| `docs/` | 保存分步验收文档、巡航实测记录、TF 关系图等资料 | 用于复现测试结果和定位问题 |
+| `maps/` | 保存巡航脚本使用的地图、点云、预览图和 `patrol_example.yaml` | 根目录地图偏向测试与任务输入；ROS launch 默认地图位于 `src/c305_car/maps/` |
+| `scripts/` | 保存项目级运维和调试脚本 | 包含 ROS 2 安装、工作区初始化、系统检查及多点巡航 |
+| `src/` | ROS 2 工作区的源码目录 | 需要编译的 ROS 包都放在这里 |
+| `build/` | CMake、Python 构建缓存及测试中间文件 | 由 `colcon build` 生成，不要手动修改 |
+| `install/` | ROS 2 实际加载的节点、launch、配置和资源 | 由 `colcon build` 生成，每个新终端需要 `source install/setup.bash` |
+| `log/` | 保存每次 colcon 编译的控制台输出和错误日志 | 编译失败时优先检查此目录 |
+
+根目录中的 `frames_*.gv` 和 `frames_*.pdf` 是通过 TF 工具生成的调试快照，不参与编译或运行；新的验证资料建议统一放入 `docs/`。
+
+### 2.2 `src/c305_car` 主仿真包
+
+`c305_car` 是项目的主体资源包，负责描述车辆、启动 Gazebo、配置控制器，并组织 SLAM、AMCL、Nav2、规划和目标检测入口。
+
+```text
 src/c305_car/
-├── urdf/c305_car.urdf.xacro      # 主模型（几何、关节、传感器、ros2_control）
-├── config/controllers.yaml       # 控制器参数
-├── config/display_c305_car.rviz  # rviz2 显示配置
-├── launch/display_c305_car.launch.py   # 仅 rviz2 显示
-├── launch/gazebo_c305_car.launch.py    # Gazebo 仿真
-├── scripts/cmd_vel_to_ackermann.py     # /cmd_vel → 前轮转向 + 后轮差速
-├── meshes/gnss_dome.stl          # 天线穹顶网格
-├── media/materials/scripts/c305_car.material  # Gazebo 自定义半透明材质
-├── worlds/perception_test.world    # 多模态感知测试世界（道路、车辆、标志、遮挡）
-└── images/                       # 实物参考照片
-
-src/car_msg/                      # VehicleState / OrinPose 消息定义
-src/c305_sim_adapter/             # auto_driving 与仿真底盘的双向适配
+├── config/                          # ros2_control、RViz、SLAM、Nav2 和规划参数
+├── images/                          # 真实小车前后左右外观参考照片
+├── launch/                          # 各功能的 ROS 2 launch 启动文件
+├── maps/                            # 随 ROS 包安装并供定位、导航使用的地图
+├── media/                           # Gazebo 自定义材质定义
+├── meshes/                          # 车辆零部件 STL 网格模型
+├── scripts/                         # 控制桥接及地图/世界生成工具
+├── urdf/                            # 车体、关节、传感器和 ros2_control 模型
+├── weights/                         # YOLO 等感知模型权重
+├── worlds/                          # Gazebo 仿真场景和场景网格
+├── CMakeLists.txt                   # ament_cmake 构建和资源安装规则
+├── package.xml                      # ROS 2 包信息及运行依赖
+└── requirements-yolo-cpu.txt        # CPU 版 YOLO Python 依赖
 ```
 
-> 目前模型所有部件都设置为 **半透明**（alpha = 0.5）：
-> Gazebo 由 `media/materials/scripts/c305_car.material` 提供，rviz2 由
-> `config/display_c305_car.rviz` 里 RobotModel 的 `Alpha` 控制。修改方法见 [Q11](#q11-如何调整半透明程度)。
+| 子目录 | 主要内容 |
+|---|---|
+| `config/` | `controllers.yaml` 配置底盘控制器；`nav2_c305_ackermann.yaml` 配置 Nav2/AMCL；`slam_c305.yaml` 配置建图；行为树 XML 定义阿克曼导航流程 |
+| `launch/` | `system_bringup.launch.py` 是总体入口；其余文件分别负责基础 Gazebo、Nav2、模型显示和前相机 YOLO |
+| `maps/` | 保存 `gazebo`、`map4`、`my_map`、`park` 等 PGM/YAML 地图；这些资源会安装到 `install/c305_car/share/c305_car/maps/` |
+| `urdf/` | `c305_car.urdf.xacro` 定义车体尺寸、关节、四路相机、雷达、IMU、Gazebo 插件和控制接口 |
+| `worlds/` | `map4.world` 是当前默认场景；`perception_test.world` 用于感知功能测试 |
+| `scripts/` | `cmd_vel_to_ackermann.py` 将 `/cmd_vel` 转为前轮转向和后轮速度；另外两个脚本用于生成测试地图和 Gazebo 世界 |
+| `media/`、`meshes/` | 保存 Gazebo 材质和车辆外观网格，供 URDF/World 引用 |
+| `images/` | 保存真实车辆四个方向的参考照片，不参与节点运行，也不会由当前 CMake 规则安装到 `install/` |
+| `weights/` | 保存 `yolov8n.pt`，由 `yolo_front.launch.py` 作为默认检测模型使用 |
 
----
+### 2.3 适配包与消息包
 
-## 2. 环境要求
+`src/c305_sim_adapter/` 是仿真与真实小车算法之间的接口层，不修改 `auto_driving` 源码：
 
-- Ubuntu 22.04 + ROS 2 Humble
-- Gazebo Classic 11（`gazebo_ros`）
-- 关键依赖包：
+| 路径 | 作用 |
+|---|---|
+| `c305_sim_adapter/sim_adapter.py` | 将 `/control_cmd` 的 `VehicleState` 转为 Gazebo 使用的 `/cmd_vel`，并根据 `/odom` 发布 `/vehicle_info` |
+| `c305_sim_adapter/imu_conditioner.py` | 补充仿真 IMU 的协方差等字段，发布标准化 `/imu` |
+| `c305_sim_adapter/sensor_sync.py` | 对前相机图像与 3D 点云做近似时间同步 |
+| `launch/sim_adapter.launch.py` | 单独启动 `sim_adapter`，用于独立验证 `VehicleState` 控制和反馈接口 |
+| `setup.py`、`setup.cfg`、`resource/` | `ament_python` 包安装配置和 ROS 2 包索引资源 |
+
+`src/car_msg/` 定义仿真和真实算法共用的消息接口：
+
+| 路径 | 作用 |
+|---|---|
+| `msg/VehicleState.msg` | 车辆速度、转角、制动、挡位、灯光和电量的控制/反馈消息 |
+| `msg/OrinPose.msg` | 带消息头的车辆位姿消息 |
+| `CMakeLists.txt`、`package.xml` | 生成消息代码并声明 `geometry_msgs`、`std_msgs` 等依赖 |
+
+### 2.4 项目级脚本与文档
+
+| 路径 | 作用 |
+|---|---|
+| `scripts/install_ros2_humble.sh` | 安装 ROS 2 Humble、Gazebo、Nav2、SLAM 和控制相关系统依赖 |
+| `scripts/setup_workspace.sh` | 执行依赖检查、`rosdep` 和工作区编译 |
+| `scripts/check_simulation.sh` | 检查仿真运行中的关键节点、话题、TF 和控制器 |
+| `scripts/patrol_from_yaml.py` | 读取巡航 YAML，通过 Nav2 `FollowWaypoints` 动作依次发送多个目标点 |
+| `maps/patrol_example.yaml` | 多点巡航任务示例和当前测试点配置 |
+| `INTERFACE_CONTRACT.md` | 记录仿真与 `auto_driving` 之间的话题、消息、坐标系和单位契约 |
+| `docs/仿真小车分步验证文档.md` | 按模块记录验证命令、实测结果和已知问题 |
+| `docs/巡航验证记录.md` | 记录多点巡航的实测过程与结果 |
+
+源文件应在 `src/`、`scripts/`、`maps/` 或项目文档中修改。运行 `ros2 launch` 时加载的是 `install/` 中的安装结果，因此修改 launch、配置、地图或节点后，需要重新编译相关包并重新执行 `source install/setup.bash`。
+
+### 2.5 与真实小车流程的对应关系
+
+本项目按真实小车的执行顺序组织调试，但把硬件驱动替换为 Gazebo：
+
+| 真实小车流程 | 仿真对应实现 |
+|---|---|
+| 启动四路 USB 相机 | Gazebo 自动发布四路 `/camera_*/image_raw` |
+| 启动 Robosense 雷达驱动 | Gazebo 自动发布 `/rslidar_points` 和 `/scan` |
+| 启动串口 IMU | Gazebo `/imu/raw` 经调理后发布 `/imu` |
+| 配置 CAN 并启动底盘节点 | `gazebo_ros2_control` + `c305_sim_adapter` |
+| 轮式里程计与 EKF | Gazebo 底盘直接发布 `/odom` 和 TF |
+| 启动静态传感器 TF | URDF + `robot_state_publisher` 自动发布 |
+| 雷达 SLAM 建图 | `slam_toolbox` 使用 `/scan` 在线建图 |
+| PCD 转 PGM | 仿真直接通过 `map_saver_cli` 保存 PGM/YAML |
+| 地图定位 | AMCL 使用栅格地图定位 |
+| Nav2 规划和控制 | Nav2 输出 `/cmd_vel`，阿克曼桥执行 |
+
+仿真中不执行 `devmem`、`modprobe mttcan`、`ip link set can0` 等真实底盘命令，也不启动 `rslidar_sdk`、`camera_driver`、`imu_node` 或 `car_cmd_interface`。
+
+## 3. 环境安装与编译
+
+### 3.1 系统要求
+
+- Ubuntu 22.04
+- ROS 2 Humble
+- Gazebo Classic 11
+- Python 3.10
+- 已编译的真实小车算法工作区：`/home/wjg/projects/auto_driving`
+
+### 3.2 安装 ROS 2 和依赖
+
+首次安装可运行：
 
 ```bash
-sudo apt install \
-  ros-humble-gazebo-ros-pkgs \
-  ros-humble-gazebo-ros2-control \
-  ros-humble-ros2-control \
-  ros-humble-ros2-controllers \
-  ros-humble-controller-manager \
-  ros-humble-joint-state-broadcaster \
-  ros-humble-diff-drive-controller \
-  ros-humble-position-controllers \
-  ros-humble-xacro \
-  ros-humble-robot-state-publisher \
-  ros-humble-rviz2 \
-  ros-humble-teleop-twist-keyboard     # 可选，键盘遥控
+cd /home/wjg/projects/car_simulation
+sudo bash scripts/install_ros2_humble.sh
 ```
 
-验证 Gazebo 版本：
+如果 ROS 2 已安装，不需要重复运行安装脚本。
+
+### 3.3 编译真实小车算法工作区
+
+仿真会调用 `auto_driving` 中的 `emplanner`、`car_simple_follow`、`laser_avoid` 和可选的 `yolo_ros`。先确保所需算法包已经完成编译：
 
 ```bash
-gazebo --version        # 应为 11.x
-```
-
----
-
-## 3. 编译
-
-```bash
-cd ~/Simulation_study/car_simulation
+cd /home/wjg/projects/auto_driving
 source /opt/ros/humble/setup.bash
-colcon build --packages-up-to c305_car
+colcon build --symlink-install --packages-select \
+  car_msg \
+  car_simple_follow \
+  laser_avoid \
+  emplanner \
+  yolo_msgs \
+  yolo_ros
+```
+
+不要为了仿真修改 `auto_driving` 源码。
+
+### 3.4 编译仿真工作区
+
+```bash
+cd /home/wjg/projects/car_simulation
+source /opt/ros/humble/setup.bash
+source /home/wjg/projects/auto_driving/install/setup.bash
+
+colcon build --symlink-install
+```
+
+也可以使用项目脚本：
+
+```bash
+bash scripts/setup_workspace.sh
+```
+
+修改 launch、配置、地图或 Python 节点后，建议重新编译相关包：
+
+```bash
+colcon build --symlink-install --packages-select \
+  car_msg c305_sim_adapter c305_car
+```
+
+### 3.5 每个新终端加载环境
+
+每个运行 ROS 2 命令的终端都执行项目环境脚本：
+
+```bash
+cd /home/wjg/projects/car_simulation
+source scripts/setup_ros_env.sh
+```
+
+脚本会退出当前终端的 Conda 环境，加载 ROS 2 Humble、`auto_driving` 和本项目，并设置 CycloneDDS。ROS 2 Humble 的 Python 扩展使用系统 Python 3.10，不要用 Conda 的 Python 运行 ROS 2、RViz 或 rqt。脚本加载后可以检查：
+
+```bash
+command -v python3
+python3 --version
+```
+
+预期分别为 `/usr/bin/python3` 和 `Python 3.10.x`。
+
+## 4. 快速启动
+
+### 4.1 键盘驾驶
+
+终端 1：
+
+```bash
+ros2 launch c305_car system_bringup.launch.py \
+  control_mode:=teleop \
+  localization_mode:=none \
+  gui:=true \
+  rviz:=false \
+  use_sensor_sync:=false
+```
+
+终端 2：
+
+```bash
+ros2 run teleop_twist_keyboard teleop_twist_keyboard \
+  --ros-args -r cmd_vel:=/cmd_vel
+```
+
+常用按键：
+
+| 按键 | 动作 |
+|---|---|
+| `i` / `,` | 前进 / 后退 |
+| `u` / `o` | 左前 / 右前 |
+| `m` / `.` | 左后 / 右后 |
+| `k` | 停车 |
+| `q` / `z` | 同时提高 / 降低速度和转向量 |
+| `w` / `x` | 只调整线速度 |
+| `e` / `c` | 只调整转向量 |
+
+`j` 和 `l` 是原地旋转命令，阿克曼小车不能原地旋转，因此车身不会移动。驾驶时按住或连续按移动键，控制器在指令超时后会自动停车。
+
+### 4.2 路径规划与跟踪
+
+```bash
+ros2 launch c305_car system_bringup.launch.py \
+  control_mode:=path_tracking \
+  localization_mode:=none \
+  gui:=true \
+  rviz:=true \
+  use_em_planner:=true \
+  use_avoidance:=true
+```
+
+在 RViz 使用 `2D Goal Pose` 设置目标，也可从终端发布：
+
+```bash
+ros2 topic pub --once /goal_pose geometry_msgs/msg/PoseStamped \
+"{header: {frame_id: map}, pose: {position: {x: 1.0, y: 0.0}, orientation: {w: 1.0}}}"
+```
+
+控制链路：
+
+```text
+/goal_pose
+ -> hya_star_node
+ -> /planning/global_path
+ -> simple_follow_node
+ -> /control_cmd
+ -> c305_sim_adapter
+ -> /cmd_vel
+ -> Gazebo
+```
+
+### 4.3 SLAM 建图
+
+启动 SLAM，同时使用键盘驾驶探索环境：
+
+```bash
+ros2 launch c305_car system_bringup.launch.py \
+  control_mode:=teleop \
+  localization_mode:=slam \
+  gui:=true \
+  rviz:=true \
+  use_sensor_sync:=false
+```
+
+另开终端启动键盘：
+
+```bash
+ros2 run teleop_twist_keyboard teleop_twist_keyboard \
+  --ros-args -r cmd_vel:=/cmd_vel
+```
+
+当前项目的 RViz 配置主要用于车辆、激光和 TF 调试。建图时在 RViz 中：
+
+1. 将 **Global Options → Fixed Frame** 改为 `map`。
+2. 点击 **Add → By display type → Map**，话题选择 `/map`。
+3. 保留 `LaserScan=/scan` 和 `TF`，边移动边检查地图是否漂移、错位以及能否形成回环。
+
+建图过程应低速、平稳，尽量从不同方向重复经过已有区域形成回环。保存前检查 `/map` 正在持续更新：
+
+```bash
+ros2 topic hz /map
+ros2 run tf2_ros tf2_echo map base_link
+```
+
+车辆行驶并完成环境覆盖后保存地图：
+
+```bash
+mkdir -p /home/wjg/projects/car_simulation/src/c305_car/maps/my_map
+
+ros2 run nav2_map_server map_saver_cli \
+  -f /home/wjg/projects/car_simulation/src/c305_car/maps/my_map/c305_map \
+  --ros-args \
+  -p use_sim_time:=true \
+  -p save_map_timeout:=10.0
+```
+
+正常会生成：
+
+```text
+c305_map.yaml
+c305_map.pgm
+```
+
+地图保存到源码目录后需要重新编译 `c305_car`，安装空间才能包含新地图：
+
+```bash
+cd /home/wjg/projects/car_simulation
+colcon build --symlink-install --packages-select c305_car
 source install/setup.bash
 ```
 
-> **重要**：`CMakeLists.txt` 使用 `install(DIRECTORY ...)` 复制文件，安装目录不是符号链接。
-> **每次修改 urdf / launch / config 后都必须重新 `colcon build`**，否则运行的是旧版本。
+### 4.4 AMCL 定位与 Nav2 导航
 
-建议把下面两行写进 `~/.bashrc`：
+使用项目默认 Gazebo 地图：
 
 ```bash
-source /opt/ros/humble/setup.bash
-source ~/Simulation_study/car_simulation/install/setup.bash
+ros2 launch c305_car system_bringup.launch.py \
+  control_mode:=nav2 \
+  localization_mode:=amcl \
+  gui:=true \
+  rviz:=true \
+  use_sensor_sync:=false
 ```
 
----
+使用刚保存的地图：
 
-## 4. 启动
+```bash
+ros2 launch c305_car system_bringup.launch.py \
+  control_mode:=nav2 \
+  localization_mode:=amcl \
+  map_file:=/home/wjg/projects/car_simulation/src/c305_car/maps/my_map/c305_map.yaml \
+  gui:=true \
+  rviz:=true \
+  use_sensor_sync:=false
+```
 
-### 4.1 仅用 rviz2 查看模型
+总体启动中的 `rviz:=true` 使用车辆调试配置。若要用完整的 Nav2 面板、代价地图显示、**2D Pose Estimate** 和 **Nav2 Goal**，再开一个终端启动 Nav2 默认 RViz：
+
+```bash
+ros2 run rviz2 rviz2 \
+  -d /opt/ros/humble/share/nav2_bringup/rviz/nav2_default_view.rviz \
+  --ros-args -p use_sim_time:=true
+```
+
+如果初始位姿不是地图原点，先使用 **2D Pose Estimate** 设置初始位置和朝向，等待激光扫描与地图基本重合后，再使用 **Nav2 Goal** 发送目标。
+
+也可以通过命令行发送目标：
+
+```bash
+ros2 action send_goal /navigate_to_pose \
+  nav2_msgs/action/NavigateToPose \
+  "{pose: {header: {frame_id: map}, pose: {position: {x: 1.0, y: 0.0}, orientation: {w: 1.0}}}}" \
+  --feedback
+```
+
+导航要求：
+
+- 地图与 Gazebo 世界中的障碍物位置一致。
+- `/scan`、`/odom` 和 TF 持续更新。
+- TF 链为 `map -> odom -> base_link -> lidar`。
+- `control_mode:=nav2` 必须与 `localization_mode:=amcl` 配合。
+- 不要同时启动键盘节点或路径跟踪节点。
+
+### 4.5 YAML 定点巡航
+
+定点巡航使用 AMCL + Nav2 的 `FollowWaypoints` 动作。先按 4.4 节启动 Nav2，在 RViz 设置初始位姿并确认单目标导航可用。编辑 `maps/patrol_example.yaml`，使用地图坐标米和朝向角度：
+
+```yaml
+frame_id: map
+waypoints:
+  - {x: 1.0, y: 0.0, yaw_deg: 0.0}
+  - {x: 2.0, y: 0.0, yaw_deg: 0.0}
+```
+
+在另一个已加载统一环境的终端先预览点位，再执行一轮：
+
+```bash
+python3 scripts/patrol_from_yaml.py maps/patrol_example.yaml --dry-run
+python3 scripts/patrol_from_yaml.py maps/patrol_example.yaml
+```
+
+每点到达后等待 5 秒仿真时间。巡航过程中不要再发送 Nav2 Goal、键盘控制或另一个巡航任务。任一点失败时本轮停止，不会跳过失败点。重复运行可用 `--rounds 2`。取消时按 `Ctrl+C`，脚本会尝试取消正在执行的目标。
+
+`maps/patrol_example.yaml` 中的示例坐标属于当前测试地图，不保证适用于改过的地图或初始位置。详细坐标采集、配置方法和实测范围见[定点巡航使用说明](定点巡航使用说明.md)和[巡航验证记录](docs/巡航验证记录.md)。
+
+## 5. 总体启动模式
+
+统一启动命令格式：
+
+```bash
+ros2 launch c305_car system_bringup.launch.py \
+  control_mode:=<控制模式> \
+  localization_mode:=<定位模式> \
+  gui:=true \
+  rviz:=false
+```
+
+### 5.1 控制模式
+
+| `control_mode` | 启动内容 | 用途 |
+|---|---|---|
+| `none` | 只启动仿真底盘，不启动上层控制算法 | 传感器和接口调试 |
+| `teleop` | 关闭适配器的 `/cmd_vel` 输出，由键盘独占控制 | 手动驾驶、建图 |
+| `path_tracking` | HyaStar、路径跟踪、可选激光避障 | 原算法链路验证 |
+| `nav2` | Nav2 规划与控制 | 地图导航 |
+
+`path_tracking` 和 `nav2` 是独立导航链路。`path_tracking` 下的 HyaStar 使用静态地图 `/global_map` 做单次全局规划，不启动 Nav2 的全局/局部代价地图，因此 RViz 中 Nav2 costmap 显示 `No map received` 是预期结果。该模式的 `laser_avoid` 只触发停车和恢复，不会动态修改路径或绕过临时障碍。需要 Nav2 膨胀层和 costmap 时，使用 `control_mode:=nav2 localization_mode:=amcl`。
+
+### 5.2 定位模式
+
+| `localization_mode` | `map -> odom` 发布者 | 用途 |
+|---|---|---|
+| `none` | 仿真静态 TF 节点 | 底盘、传感器、路径跟踪调试 |
+| `slam` | `slam_toolbox` | 在线建图 |
+| `amcl` | AMCL | 已知地图定位与导航 |
+
+推荐组合：
+
+| 功能 | `control_mode` | `localization_mode` |
+|---|---|---|
+| 基础仿真 | `none` | `none` |
+| 键盘驾驶 | `teleop` | `none` |
+| SLAM 建图 | `teleop` | `slam` |
+| HyaStar 路径跟踪 | `path_tracking` | `none` |
+| Nav2 导航 | `nav2` | `amcl` |
+| YAML 多点巡航 | `nav2` | `amcl` |
+
+### 5.3 其他常用参数
+
+| 参数 | 默认值 | 说明 |
+|---|---|---|
+| `gui` | `true` | 是否显示 Gazebo 图形界面 |
+| `rviz` | `false` | 是否启动 RViz |
+| `use_sensor_sync` | `true` | 是否同步前相机和 3D 点云 |
+| `use_em_planner` | `true` | 路径跟踪模式下是否启动 HyaStar |
+| `use_avoidance` | `true` | 路径跟踪模式下是否启动激光避障 |
+| `use_yolo` | `false` | 是否启动前相机 YOLO |
+| `yolo_device` | `cpu` | YOLO 推理设备，如 `cpu` 或 `cuda:0` |
+| `map_file` | Gazebo 默认地图 | AMCL、Nav2 和 HyaStar 使用的地图 |
+| `nav2_params_file` | `nav2_c305_ackermann.yaml` | Nav2 参数文件 |
+| `slam_params_file` | `slam_c305.yaml` | SLAM 参数文件 |
+
+无图形界面运行：
+
+```bash
+ros2 launch c305_car system_bringup.launch.py \
+  control_mode:=none \
+  localization_mode:=none \
+  gui:=false \
+  rviz:=false
+```
+
+## 6. 单独启动与模块调试
+
+统一启动适合完整功能验证；以下方法用于缩小故障范围。
+
+### 6.1 只在 RViz 查看车辆模型
 
 ```bash
 ros2 launch c305_car display_c305_car.launch.py
 ```
 
-可选参数：
+该模式不启动 Gazebo，不会产生传感器数据或里程计。
 
-| 参数 | 默认值 | 说明 |
-|---|---|---|
-| `model` | 包内 xacro 路径 | 指定其它 xacro 文件 |
-
-### 4.2 Gazebo 仿真（主要用法）
+### 6.2 只启动 Gazebo、底盘和传感器
 
 ```bash
-ros2 launch c305_car gazebo_c305_car.launch.py
+ros2 launch c305_car gazebo_c305_car.launch.py \
+  gui:=true \
+  rviz:=false \
+  steering_bridge:=true \
+  sim_adapter:=true
 ```
 
-启动参数：
-
-| 参数 | 默认值 | 说明 |
-|---|---|---|
-| `gui` | `true` | 是否打开 Gazebo 图形界面 |
-| `rviz` | `false` | 是否同时启动 rviz2 |
-| `use_sim_time` | `true` | 使用 Gazebo 仿真时间 |
-| `world` | `c305_car/worlds/perception_test.world` | 多模态感知测试世界；可用 `world:=/path/to/other.world` 覆盖 |
-| `entity` | `c305_car` | 模型名称 |
-| `z` | `0.02` | 初始生成高度（m） |
-| `steering_bridge` | `true` | 是否启动 `/cmd_vel` → 前轮转向桥接节点 |
-| `sim_adapter` | `true` | 是否启动 `/control_cmd` ↔ 仿真底盘适配器 |
-
-常用组合：
-
-```bash
-# 默认多模态感知测试世界
-ros2 launch c305_car gazebo_c305_car.launch.py gui:=true
-
-# 指定其它 Gazebo world
-ros2 launch c305_car gazebo_c305_car.launch.py world:=/path/to/other.world
-
-# 有界面 + rviz2
-ros2 launch c305_car gazebo_c305_car.launch.py gui:=true rviz:=true
-
-# 无界面（服务器/远程）
-ros2 launch c305_car gazebo_c305_car.launch.py gui:=false
-```
-
-启动流程（自动完成）：
-
-1. `xacro` 展开模型 → `robot_description`
-2. `robot_state_publisher` 发布 TF
-3. 把本包 share 目录加入 `GAZEBO_RESOURCE_PATH`，使 Gazebo 能找到
-   `media/materials/scripts/c305_car.material`（半透明材质）
-4. 启动 Gazebo（加载 `libgazebo_ros_init.so` 与 `libgazebo_ros_factory.so`）
-5. `spawn_entity.py` 把模型生成到世界
-6. 模型生成完成后自动加载三个控制器：
-   - `joint_state_broadcaster`
-   - `diff_drive_controller`
-   - `steering_controller`
-7. 默认启动 `c305_sim_adapter`，提供 `/control_cmd`、`/vehicle_info` 和
-   `/vehicle_state` 接口；若只需直接调试 `/cmd_vel`，可加 `sim_adapter:=false`
-
----
-
-## 5. 控制小车
-
-### 5.1 重要规则
-
-1. `/cmd_vel` 的 **命令超时是 0.5 秒**（`cmd_vel_timeout: 0.5`）。
-   必须用 `-r` **持续发布**；只发一次会在 0.5 秒后自动停车。
-2. YAML 冒号后**必须有空格**，否则会报
-   `'Vector3' object has no attribute 'x:0.5'`。
-3. 转向范围是 **±0.5 rad（约 ±28.6°）**；`/cmd_vel.angular.z = ±1.0` 对应满舵。
-
-### 5.2 前进 / 后退
-
-```bash
-# 前进 0.5 m/s
-ros2 topic pub -r 20 /cmd_vel geometry_msgs/msg/Twist \
-  "{linear: {x: 0.5, y: 0.0, z: 0.0}, angular: {x: 0.0, y: 0.0, z: 0.0}}"
-
-# 后退 0.3 m/s：把 x 改成 -0.3
-ros2 topic pub -r 20 /cmd_vel geometry_msgs/msg/Twist \
-  "{linear: {x: -0.3, y: 0.0, z: 0.0}, angular: {x: 0.0, y: 0.0, z: 0.0}}"
-```
-
-按 `Ctrl+C` 停止发布，车会在 0.5 秒内停下。
-
-### 5.3 转向（用 `/cmd_vel` 的 `angular.z`）
-
-启动时 `cmd_vel_to_ackermann` 节点会把 `angular.z` 映射成前轮转角：
-
-```
-前轮中心转角 δ = clamp(0.5 × angular.z, -0.5, +0.5) rad
-```
-
-再按阿克曼几何算出左右前轮的差角（转弯时内轮比外轮转得更多）。例如：
-
-| `angular.z` | 左前轮 | 右前轮 | 含义 |
-|---|---|---|---|
-| `+1.0` | `+0.500 rad` | `+0.423 rad` | 左转打满 |
-| `+0.5` | `+0.250 rad` | `+0.207 rad` | 左转半圈 |
-| `0.0` | `0` | `0` | 回正 |
-| `-1.0` | `-0.423 rad` | `-0.500 rad` | 右转打满 |
-
-```bash
-# 原地左打方向（车不动，只有前轮转）
-ros2 topic pub -r 20 /cmd_vel geometry_msgs/msg/Twist \
-  "{linear: {x: 0.0}, angular: {z: 1.0}}"
-
-# 回正
-ros2 topic pub -r 20 /cmd_vel geometry_msgs/msg/Twist \
-  "{linear: {x: 0.0}, angular: {z: 0.0}}"
-```
-
-> 真实汽车在静止时不能原地旋转，所以 `linear.x = 0` 时只有前轮转向、车身不动。
-> 想让车转弯，需要同时给 `linear.x`（见 5.4）。
-
-### 5.4 走曲线（边开边转）
-
-```bash
-# 前进 0.5 m/s，同时左转打满
-ros2 topic pub -r 20 /cmd_vel geometry_msgs/msg/Twist \
-  "{linear: {x: 0.5, y: 0.0, z: 0.0}, angular: {x: 0.0, y: 0.0, z: 1.0}}"
-```
-
-- `linear.x` 控制速度，`angular.z` 控制方向；
-- 后轮差速由桥接节点按前轮转角反算，因此里程计和实际转向一致；
-- 后退时 `linear.x` 取负值，转向方向不变（车沿圆弧倒车）；
-- 满舵时后轴中心的转弯半径约 `1.152 / tan(0.5) ≈ 2.11 m`。
-
-**直接控制转向控制器**（调试用）仍然可用，但 `/cmd_vel` 持续发布时会被桥接节点覆盖：
-
-```bash
-# 直接给两个前轮下角度，顺序 [左前, 右前]，单位 rad
-ros2 topic pub --once /steering_controller/commands \
-  std_msgs/msg/Float64MultiArray "{data: [0.3, 0.3]}"
-```
-
-需要完全手动控制转向时，启动仿真关闭桥接：
-
-```bash
-ros2 launch c305_car gazebo_c305_car.launch.py steering_bridge:=false
-```
-
-### 5.5 键盘遥控
-
-```bash
-ros2 run teleop_twist_keyboard teleop_twist_keyboard
-```
-
-- `i` / `,`：前进 / 后退
-- `j` / `l`：左转 / 右转（**前轮会跟着转**）
-- `u` / `o` / `m` / `.`：斜向行驶（前进/后退 + 转向）
-- `k`：停车回正
-- `q` / `z`：整体加减速；`w` / `x`：只调线速度；`e` / `c`：只调转向量
-
-行为说明：
-
-- 按 `j` / `l` 时，桥接节点会立即让两个前轮转到对应角度；
-- 静止时按 `j` / `l`：前轮打方向，车身不转（和真车一样）；
-- 再按 `i` 起步，车就会沿前轮方向行驶（`angular.z` 会保持，直到按 `k` 或反向键）；
-- 转向灵敏度由 `steer_gain` 控制：`angular.z = 1.0` 对应 `steer_gain` 弧度，
-  默认 `0.5`（即满舵）。觉得转向太猛可以在 launch 文件里调小。
-
-### 5.6 推荐速度
-
-| 场景 | `linear.x` | `angular.z` | 对应前轮中心转角 |
-|---|---|---|---|
-| 直线测试 | 0.3–0.5 m/s | 0 | 0 |
-| 小半径转弯 | 0.3 m/s | 1.0 | 0.50 rad（满舵） |
-| 大半径转弯 | 0.5 m/s | 0.4 | 0.20 rad |
-
----
-
-## 6. 话题一览
-
-| 话题 | 类型 | 方向 | 说明 |
-|---|---|---|---|
-| `/cmd_vel` | `geometry_msgs/msg/Twist` | 订阅 | 遥控指令：`linear.x` 速度、`angular.z` 转向 |
-| `/control_cmd` | `car_msg/msg/VehicleState` | 订阅 | 自动驾驶目标速度、中心转角和制动请求 |
-| `/vehicle_info` | `car_msg/msg/VehicleState` | 发布 | 实测车速、由转向关节反算的中心转角及制动状态 |
-| `/vehicle_state` | `car_msg/msg/VehicleState` | 发布 | 与 `/vehicle_info` 相同的兼容反馈（可关闭） |
-| `/ackermann_cmd_vel` | `geometry_msgs/msg/Twist` | 内部 | 桥接节点修正后交给后轮差速控制器的指令 |
-| `/odom` | `nav_msgs/msg/Odometry` | 发布 | 里程计 |
-| `/joint_states` | `sensor_msgs/msg/JointState` | 发布 | 6 个关节的位置/速度 |
-| `/dynamic_joint_states` | `control_msgs/msg/DynamicJointState` | 发布 | 控制器内部状态 |
-| `/rslidar_points` | `sensor_msgs/msg/PointCloud2` | 发布 | 16 线三维激光雷达点云 |
-| `/scan` | `sensor_msgs/msg/LaserScan` | 发布 | 三维雷达中心水平面的二维兼容扫描 |
-| `/camera_front/image_raw` | `sensor_msgs/msg/Image` | 发布 | 前相机 |
-| `/camera_rear/image_raw` | `sensor_msgs/msg/Image` | 发布 | 后相机 |
-| `/camera_left/image_raw` | `sensor_msgs/msg/Image` | 发布 | 左相机 |
-| `/camera_right/image_raw` | `sensor_msgs/msg/Image` | 发布 | 右相机 |
-| `/camera_*/camera_info` | `sensor_msgs/msg/CameraInfo` | 发布 | 相机内参 |
-| `/steering_controller/commands` | `std_msgs/msg/Float64MultiArray` | 订阅 | 前轮转角（由桥接节点发布） |
-| `/clock` | `rosgraph_msgs/msg/Clock` | 发布 | Gazebo 仿真时间 |
-| `/tf`, `/tf_static` | `tf2_msgs/msg/TFMessage` | 发布 | 坐标变换 |
-
-相机还提供 `image_raw/compressed`、`compressedDepth`、`theora` 等压缩传输话题。
-
-### 6.1 自动驾驶底盘适配
-
-`c305_sim_adapter` 把 `/control_cmd.velocity`（m/s，负数表示倒车）和
-`/control_cmd.steering`（degree，左正右负）转换为现有桥接节点接受的
-`/cmd_vel`。收到 `brake>0.01` 或连续 `0.5 s` 没有新命令时会强制停车。
-默认速度限幅为前进 `0.70 m/s`、倒车 `0.12 m/s`。
-
-本项目的 `cmd_vel_to_ackermann.py` 将 `angular.z` 解释为转向输入：
-
-```text
-中心转角(rad) = 0.5 * angular.z
-```
-
-所以适配器采用 `angular.z = radians(steering) / 0.5`。这不是标准的偏航角速度
-公式，不应直接复制到其它 Twist 底盘。桥接节点随后才按阿克曼几何生成后轮所需
-的实际角速度。反馈转角来自两个实际转向关节，而不是命令回显。
-
-测试自动驾驶接口：
-
-```bash
-ros2 topic pub -r 10 /control_cmd car_msg/msg/VehicleState \
-  "{velocity: 0.3, steering: 20.0, brake: 0.0, gears: 0.0, led: auto, battary: 0.0}"
-
-ros2 topic echo /vehicle_info
-```
-
-停止上面的发布器后，适配器会在 `0.5 s` 后自动发出停车命令。完整消息字段和
-接口约定见 `INTERFACE_CONTRACT.md`。
-
-常用检查命令：
-
-```bash
-ros2 topic list
-ros2 topic hz /rslidar_points
-ros2 topic hz /scan
-ros2 topic hz /camera_front/image_raw
-ros2 topic echo /odom --field pose.pose.position
-ros2 topic echo /joint_states
-```
-
----
-
-## 7. 传感器说明
-
-### 7.1 激光雷达
-
-位于车顶，参数如下：
-
-| 参数 | 值 |
-|---|---|
-| 主话题 | `/rslidar_points` |
-| 主类型 | `sensor_msgs/PointCloud2`（x/y/z/intensity） |
-| 兼容话题 | `/scan`（`sensor_msgs/LaserScan`） |
-| `frame_id` | `rslidar` |
-| 水平扫描角 | −π ~ +π（360°），720 点/线 |
-| 垂直扫描角 | −15° ~ +15°，16 线 |
-| 理论点数 | 11520 点/帧（无回波点会被过滤） |
-| 量程 | 0.15 ~ 60.0 m |
-| 更新率 | 10 Hz |
-| 噪声 | 高斯，σ = 0.01 |
-
-rvtool 查看：
-
-```bash
-ros2 run rviz2 rviz2 -d $(ros2 pkg prefix c305_car)/share/c305_car/config/display_c305_car.rviz
-# 手动添加 PointCloud2，话题选 /rslidar_points；Fixed Frame 选 rslidar 或 base_link
-```
-
-### 7.2 四个相机
-
-| 参数 | 值 |
-|---|---|
-| 话题 | `/camera_front|rear|left|right/image_raw` |
-| 分辨率 | 640 × 480 |
-| 格式 | R8G8B8 |
-| 更新率 | 30 Hz |
-| 水平视场角 | 2.61799 rad（约 150°） |
-| `frame_id` | `camera_*_link` |
-
-> **鱼眼说明**：Gazebo 原生相机插件不支持鱼眼畸变模型，这里用 150° 大视场角近似。
-> 若算法需要真实鱼眼内参/畸变，请在 ROS 层用 `image_proc` 或自写节点处理。
-
-查看图像：
-
-```bash
-ros2 run rqt_image_view rqt_image_view
-# 或
-ros2 run rviz2 rviz2    # 添加 Image 显示，话题选 /camera_front/image_raw
-```
-
-### 7.3 IMU
-
-| 参数 | 值 |
-|---|---|
-| 标准话题 | `/imu`（原始插件输出为 `/imu/raw`） |
-| 类型 | `sensor_msgs/Imu` |
-| `frame_id` | `imu_link` |
-| 安装位姿 | 相对 `base_link`: xyz=`0.78 -0.14 0.45`, rpy=`0 0 0` |
-| 配置更新率 | 100 Hz（实际频率受 Gazebo 实时因子影响） |
-| 角速度噪声 | 每轴 σ = 0.0002 rad/s |
-| 线加速度噪声 | 每轴 σ = 0.01 m/s² |
-| 姿态标准差 | roll/pitch=0.01 rad，yaw=0.02 rad |
-
-`/imu` 的三类协方差均明确设置：角速度和线加速度协方差由 Gazebo
-噪声方差生成，姿态协方差由 `imu_conditioner` 写入。
-
-```bash
-ros2 topic echo /imu --once
-ros2 topic hz /imu
-```
-
-### 7.4 GNSS 天线
-
-模型包含定位天线外观（`gnss_antenna_link`），但**没有 GNSS 传感器插件**。
-如需输出定位数据，可在该 link 下添加 `libgazebo_ros_gps_sensor.so` 插件。
-
----
-
-## 8. 控制器与关节接口
-
-### 8.1 控制器总表
-
-| 控制器 | 类型 | 命令话题 | 控制对象 |
-|---|---|---|---|
-| `joint_state_broadcaster` | `joint_state_broadcaster/JointStateBroadcaster` | — | 发布全部关节状态 |
-| `diff_drive_controller` | `diff_drive_controller/DiffDriveController` | `/ackermann_cmd_vel` | 后轮速度 |
-| `steering_controller` | `position_controllers/JointGroupPositionController` | `/steering_controller/commands` | 前轮转角 |
-
-另外有一个普通节点负责键盘/遥控指令转换：
-
-| 节点 | 订阅 | 发布 | 作用 |
-|---|---|---|---|
-| `cmd_vel_to_ackermann` | `/cmd_vel` | `/steering_controller/commands`、`/ackermann_cmd_vel` | 把 `angular.z` 变成前轮转角，并按转向几何修正后轮速度 |
-
-`controller_manager` 更新频率：**100 Hz**。
-
-### 8.2 关节接口
-
-| 关节 | 类型 | 命令接口 | 状态接口 | 说明 |
-|---|---|---|---|---|
-| `wheel_rear_left_joint` | continuous | velocity | position, velocity | 后轮驱动 |
-| `wheel_rear_right_joint` | continuous | velocity | position, velocity | 后轮驱动 |
-| `steer_front_left_joint` | revolute（±0.5） | position | position, velocity | 左前转向 |
-| `steer_front_right_joint` | revolute（±0.5） | position | position, velocity | 右前转向 |
-| `wheel_front_left_joint` | continuous | effort（未接管） | position, velocity | 被动随动 |
-| `wheel_front_right_joint` | continuous | effort（未接管） | position, velocity | 被动随动 |
-
-前轮自转关节说明：
-
-- 只声明 `effort` 命令接口，**没有任何控制器接管**，因此扭矩恒为 0；
-- 前轮由地面摩擦带动自由滚动，控制器无法驱动它；
-- 仍然提供 `position/velocity` 状态接口，所以 `/joint_states` 能读到前轮转角，rviz 的 TF 才能连通。
-
-### 8.3 后轮差速参数
-
-| 参数 | 值 |
-|---|---|
-| `wheel_separation` | 0.902 m |
-| `wheel_radius` | 0.180 m |
-| `publish_rate` | 50 Hz |
-| `odom_frame_id` | `odom` |
-| `base_frame_id` | `base_link` |
-| `use_stamped_vel` | `false`（用 `Twist`） |
-| `enable_odom_tf` | `true` |
-| `cmd_vel_timeout` | 0.5 s |
-
-> 话题重映射写在 `c305_car.urdf.xacro` 的 `gazebo_ros2_control` 插件 `<ros>` 块里：
-> `diff_drive_controller/cmd_vel_unstamped` → `ackermann_cmd_vel`，
-> `diff_drive_controller/odom` → `odom`。
-> 差速控制器不再直接订阅 `/cmd_vel`，而是由 `cmd_vel_to_ackermann` 按前轮转角
-> 反算角速度后再转发，保证后轮差速与转向几何一致。
-> **不要**把重映射写到 spawner 或 YAML 里（无效）。
-
-### 8.4 手动管理控制器
+检查控制器：
 
 ```bash
 ros2 control list_controllers
-ros2 control list_hardware_interfaces
-
-# 卸载/重载（调试用）
-ros2 control unload_controller steering_controller
-ros2 control load_controller --set-state active steering_controller
 ```
 
----
+预期三个控制器均为 `active`：
 
-## 9. TF 树
-
-```
-odom
-└── base_link
-    ├── chassis_link
-    │   ├── bumper_rod_front_left_link / front_right / rear_left / rear_right
-    │   └── wheel_axle_front_left_link / front_right / rear_left / rear_right
-    ├── white_body_platform_link
-    ├── white_body_front_link / rear_link / left_link / right_link
-    ├── front_bumper_link / rear_bumper_link
-    ├── wheel_mount_front_left_link / front_right / rear_left / rear_right
-    ├── upper_frame_link
-    ├── camera_front_link / rear_link / left_link / right_link
-    ├── lidar_base_link
-    │   └── lidar_stand_link
-    │       └── lidar_link
-    │           ├── lidar_cap_bottom_link
-    │           ├── lidar_body_link
-    │           └── lidar_cap_top_link
-    ├── gnss_base_link
-    │   └── gnss_stand_link
-    │       └── gnss_antenna_link
-    ├── steer_front_left_link
-    │   └── wheel_front_left_link
-    ├── steer_front_right_link
-    │   └── wheel_front_right_link
-    ├── wheel_rear_left_link
-    └── wheel_rear_right_link
+```text
+joint_state_broadcaster
+diff_drive_controller
+steering_controller
 ```
 
-> 上面的父子关系按 URDF 逻辑关系书写；Gazebo 生成模型时会把固定关节的子 link 合并到父 link（`*_fixed_joint_lump__*`），但 `robot_state_publisher` 仍会按 URDF 发布完整 TF。
+### 6.3 单独测试 `/cmd_vel` 底盘控制
 
-检查 TF：
+避免 `/control_cmd` 适配器占用控制链路：
 
 ```bash
-ros2 run tf2_tools view_frames
-ros2 run tf2_ros tf2_echo base_link wheel_front_left_link
+ros2 launch c305_car gazebo_c305_car.launch.py \
+  sim_adapter:=false \
+  steering_bridge:=true \
+  gui:=true
 ```
 
----
-
-## 10. 模型尺寸参数
-
-所有尺寸集中在 `c305_car.urdf.xacro` 开头，主要靠 `L` / `W` 整体缩放：
-
-```xml
-<xacro:property name="L" value="1.60"/>   <!-- 前后方向 -->
-<xacro:property name="W" value="1.10"/>   <!-- 左右方向 -->
-```
-
-由它们推导出的关键尺寸：
-
-| 参数 | 计算式 | 当前值 |
-|---|---|---|
-| 底盘离地间隙 | 常量 | 0.10 m |
-| 车轮直径 | 0.225 × L | 0.36 m |
-| 车轮半径 | 0.1125 × L | 0.18 m |
-| 轮距（左右轮中心） | 2 × 0.41 × W | 0.902 m |
-| 前后轮中心距的一半 | 0.36 × L | 0.576 m |
-| 上层框架宽 | 常量 | 0.68 m |
-| 框架总高 | 常量 | 0.50 m |
-| 转向关节限位 | 常量 | ±0.5 rad |
-
-**修改 `L` / `W` 后必须同步 `config/controllers.yaml`：**
-
-```yaml
-wheel_separation: 2 * 0.41 * W
-wheel_radius:     0.5 * 0.225 * L
-```
-
-否则里程计和差速控制会出现比例误差。
-
----
-
-## 11. 常见问题（FAQ）
-
-### Q1. Gazebo 里模型是纯白色 / 没有颜色
-
-**原因**：sdformat 在 URDF→SDF 转换时会**丢弃** `<visual>` 里的
-`<material><color rgba="..."/></material>`，Gazebo 只认 `<gazebo reference>` 里的材质名。
-
-**已修复**：模型里为所有可见 link 添加了自定义半透明材质引用：
-
-```xml
-<xacro:gazebo_material link="chassis_link" mat="C305Car/BlackTransparent"/>
-```
-
-这些材质定义在 `media/materials/scripts/c305_car.material` 中。Gazebo 通过
-`GAZEBO_RESOURCE_PATH` 查找该脚本，`gazebo_c305_car.launch.py` 已自动把本包的
-share 目录加进去，无需手动设置。
-
-**新增 link 时**记得也加一行 `gazebo_material`，否则该 link 在 Gazebo 里显示为默认灰白色。
-
-> 注意：rviz2 读取 URDF 的 `<material><color>`，Gazebo 读取 `<gazebo reference>`，
-> 两套颜色/透明度互不影响。
-
-### Q2. `Failed to populate field: 'Vector3' object has no attribute 'x:0.5'`
-
-YAML 冒号后少了空格。要写 `x: 0.5`，不能写 `x:0.5`。
-
-### Q3. 没有 `/cmd_vel` 话题
-
-检查 `gazebo_ros2_control` 插件的 `<ros>` 块是否包含：
-
-```xml
-<remapping>diff_drive_controller/cmd_vel_unstamped:=cmd_vel</remapping>
-```
-
-重映射必须写在插件里，写在 spawner 或 YAML 中无效。
-
-### Q4. 相机只有 `camera_info`，没有 `image_raw`
-
-常见原因：模型里有 Gazebo 无法解析的 `package://` 网格路径。
-本项目已把 GNSS 穹顶改为 `file://$(find c305_car)/meshes/gnss_dome.stl`。
-**新增 mesh 时请使用 `file://` 绝对路径**，否则相机渲染管线会整体失效。
-
-### Q5. rviz 报 `No transform from [wheel_front_left_link] to [base_link]`
-
-前轮自转关节必须出现在 `ros2_control` 中并带状态接口，`joint_state_broadcaster` 才能读到角度。
-本项目已用 `effort` 命令接口 + `position/velocity` 状态接口解决，不要删除。
-
-### Q6. 启动报 `Address already in use`（端口 11345）
-
-有残留的 gzserver：
+另开终端持续发布前进转向指令：
 
 ```bash
-pkill -9 -f gzserver
-pkill -9 -f gzclient
+ros2 topic pub -r 10 /cmd_vel geometry_msgs/msg/Twist \
+  "{linear: {x: 0.3}, angular: {z: 0.15}}"
 ```
 
-### Q7. `/joint_states` 被全 0 覆盖 / rviz 里关节乱跳
+按 `Ctrl+C` 停止发布，底盘会在命令超时后停车。
 
-可能同时开着旧的 `joint_state_publisher`（例如之前用 `display_c305_car.launch.py` 启动的）。
-它和 Gazebo 的 `joint_state_broadcaster` 会同时发布同名话题：
+检查结果：
 
 ```bash
-pkill -9 -f joint_state_publisher
+ros2 topic echo /odom --once
+ros2 topic echo /joint_states --once
+ros2 topic info /cmd_vel --verbose
 ```
 
-**不要同时运行** `display_c305_car.launch.py` 和 `gazebo_c305_car.launch.py`。
+### 6.4 单独测试阿克曼桥接节点
 
-### Q8. 修改了 xacro 但仿真没变化
-
-安装目录是复制而非符号链接，改完必须：
+终端 1 启动 Gazebo并关闭桥接与适配器：
 
 ```bash
-colcon build --packages-select c305_car
-source install/setup.bash
+ros2 launch c305_car gazebo_c305_car.launch.py \
+  steering_bridge:=false \
+  sim_adapter:=false
 ```
 
-### Q9. 前轮不滚动 / 前轮打滑
-
-这里说的是前轮的**自转**（`wheel_front_*_joint`）。它是**被动关节**（不归控制器管），
-只靠地面摩擦带动，这是设计行为。转向关节 `steer_front_*_joint` 是主动控制的，
-会随 `/cmd_vel.angular.z` 正常转动。若需要主动驱动前轮自转，要修改
-`ros2_control` 接口并新增控制器。
-
-### Q10. Gazebo 里车不动 / 抖动
-
-- 检查三个控制器是否都处于 `active`：
-
-  ```bash
-  ros2 control list_controllers
-  ```
-
-- 检查轮胎摩擦系数 `<mu1>/<mu2>` 是否为 1.0；
-- 确认发布 `/cmd_vel` 时使用了 `-r` 持续发布。
-
-### Q11. 如何调整半透明程度
-
-模型所有部件默认 alpha = 0.5（半透明）。两套渲染各自独立：
-
-**Gazebo**：修改 `media/materials/scripts/c305_car.material` 中每个材质的
-`alpha_op_ex source1 src_manual src_current 0.5`，最后一列即 alpha：
-
-- `0.0` = 完全透明，`0.5` = 半透明，`1.0` = 不透明。
-- 5 个材质（Black / White / DarkGrey / Grey / Blue）都要改。
-- 改完执行 `colcon build --packages-select c305_car` 并重启 Gazebo。
-
-```bash
-# 例如全部改成 0.3
-sed -i 's/src_current 0\.5$/src_current 0.3/' \
-  src/c305_car/media/materials/scripts/c305_car.material
-```
-
-**rviz2**：修改 `config/display_c305_car.rviz` 中 RobotModel 的 `Alpha`：
-
-```yaml
-- Alpha: 0.5          # 0.0 全透明，1.0 不透明
-  Class: rviz_default_plugins/RobotModel
-```
-
-也可以直接在 rviz2 的 Displays 面板里拖动 RobotModel → Alpha 滑块实时调整。
-URDF 里的颜色 alpha 保持 1.0，透明度完全由 rviz 的 Alpha 与 Gazebo 材质控制。
-
-### Q12. 键盘遥控时前轮不跟着转
-
-按顺序检查：
-
-```bash
-# 1. 桥接节点是否在运行
-ros2 node list | grep cmd_vel_to_ackermann
-
-# 2. /cmd_vel 是否在持续发布（cmd_vel_timeout = 0.5 s）
-ros2 topic hz /cmd_vel
-
-# 3. 桥接节点是否发出了转向角
-ros2 topic echo /steering_controller/commands
-
-# 4. 前轮关节是否收到位置
-ros2 topic echo /joint_states --field position
-```
-
-常见原因：
-
-- 启动时加了 `steering_bridge:=false`；
-- 只按了一次方向键，`teleop_twist_keyboard` 停止发布后 `cmd_vel_timeout`
-  会让车停下（但转向角会保持，不会丢失）；
-- 直接往 `/steering_controller/commands` 发布角度，同时 `/cmd_vel` 又在持续
-  发布，桥接节点会把角度覆盖掉。
-
-桥接节点未运行时，可以手动重启：
+终端 2 启动桥接：
 
 ```bash
 ros2 run c305_car cmd_vel_to_ackermann.py
 ```
 
----
-
-## 12. 启动自检清单
-
-按顺序执行，可快速定位问题：
-
-1. **模型能否解析**
-
-   ```bash
-   xacro src/c305_car/urdf/c305_car.urdf.xacro > /tmp/check.urdf && echo OK
-   ```
-
-2. **rviz 能否显示**：`ros2 launch c305_car display_c305_car.launch.py`
-3. **Gazebo 能否生成模型**：`ros2 launch c305_car gazebo_c305_car.launch.py gui:=true`
-4. **控制器是否激活**
-
-   ```bash
-   ros2 control list_controllers
-   ```
-
-5. **驱动是否生效**
-
-   ```bash
-   # 终端 A：持续发布
-   ros2 topic pub -r 20 /cmd_vel geometry_msgs/msg/Twist \
-     "{linear: {x: 0.3, y: 0.0, z: 0.0}, angular: {x: 0.0, y: 0.0, z: 0.0}}"
-
-   # 终端 B：桥接节点应有输出，车应开始移动
-   ros2 topic echo /ackermann_cmd_vel
-   ros2 topic echo /odom --field pose.pose.position
-   ```
-
-6. **转向是否生效（前轮跟着转）**
-
-   ```bash
-   # 终端 A：原地左打方向
-   ros2 topic pub -r 20 /cmd_vel geometry_msgs/msg/Twist \
-     "{linear: {x: 0.0, y: 0.0, z: 0.0}, angular: {x: 0.0, y: 0.0, z: 1.0}}"
-
-   # 终端 B：应看到 steer_front_left ≈ 0.5、steer_front_right ≈ 0.423
-   ros2 topic echo /joint_states --field position
-   ```
-
-   若桥接节点已关闭（`steering_bridge:=false`），可直接发布转向角：
-
-   ```bash
-   ros2 topic pub --once /steering_controller/commands \
-     std_msgs/msg/Float64MultiArray "{data: [0.3, 0.3]}"
-   ```
-
-7. **传感器是否出数**
-
-   ```bash
-   ros2 topic hz /scan
-   ros2 topic hz /camera_front/image_raw
-   ```
-
-8. **TF 是否连通**：`ros2 run tf2_tools view_frames`
-
----
-
-## 13. 停止与清理
-
-正常结束：在 launch 终端按 `Ctrl+C`。
-
-强制清理残留进程：
+终端 3 发布 `/cmd_vel`，并观察输出：
 
 ```bash
-pkill -9 -f "ros2 launch c305_car"
-pkill -9 -f gzserver
-pkill -9 -f gzclient
-pkill -9 -f cmd_vel_to_ackermann
-pkill -9 -f robot_state_publisher
-pkill -9 -f joint_state_publisher
-pkill -9 -f rviz2
+ros2 topic echo /ackermann_cmd_vel
+ros2 topic echo /steering_controller/commands
 ```
 
----
+### 6.5 单独测试 `VehicleState` 底盘适配
 
-## 14. 已知限制
+终端 1 启动基础仿真，但关闭内置适配器：
 
-| 限制 | 说明 |
+```bash
+ros2 launch c305_car gazebo_c305_car.launch.py sim_adapter:=false
+```
+
+终端 2 启动适配器：
+
+```bash
+ros2 launch c305_sim_adapter sim_adapter.launch.py
+```
+
+终端 3 发送控制命令：
+
+```bash
+ros2 topic pub -r 10 /control_cmd car_msg/msg/VehicleState \
+  "{velocity: 0.3, steering: 8.0, brake: 0.0, gears: 0.0, led: auto, battary: 100.0}"
+```
+
+查看反馈：
+
+```bash
+ros2 topic echo /vehicle_info
+```
+
+接口语义：
+
+- `velocity`：纵向速度，单位 `m/s`，正数前进、负数倒车。
+- `steering`：等效前轮中心转角，单位为度，左正右负。
+- `brake`：大于 `0.01` 时停车。
+- `gears`：当前保留为 `0.0`，方向由速度符号表示。
+- 连续 `0.5 s` 没有收到控制命令时自动停车。
+
+### 6.6 单独检查传感器
+
+启动基础仿真后执行：
+
+```bash
+ros2 topic hz /scan
+ros2 topic hz /rslidar_points
+ros2 topic hz /imu
+ros2 topic hz /camera_front/image_raw
+```
+
+查看数据：
+
+```bash
+ros2 topic echo /scan --once
+ros2 topic echo /imu --once
+ros2 run rqt_image_view rqt_image_view
+```
+
+四路相机：
+
+```text
+/camera_front/image_raw
+/camera_rear/image_raw
+/camera_left/image_raw
+/camera_right/image_raw
+```
+
+录制仿真传感器数据用于离线复现：
+
+```bash
+ros2 bag record \
+  -o c305_debug_bag \
+  /camera_front/image_raw \
+  /camera_front/camera_info \
+  /rslidar_points \
+  /scan \
+  /imu \
+  /odom \
+  /tf \
+  /tf_static \
+  /clock
+```
+
+回放时发布仿真时钟：
+
+```bash
+ros2 bag play c305_debug_bag --clock
+```
+
+### 6.7 单独测试相机与点云同步
+
+基础仿真已经运行时：
+
+```bash
+ros2 run c305_sim_adapter sensor_sync --ros-args \
+  -p image_topic:=/camera_front/image_raw \
+  -p pointcloud_topic:=/rslidar_points \
+  -p max_interval_sec:=0.2
+```
+
+检查同步输出：
+
+```bash
+ros2 topic hz /sync/image
+ros2 topic hz /sync/points
+```
+
+如果使用统一启动，设置 `use_sensor_sync:=true` 即可自动启动该节点。
+
+### 6.8 单独测试路径跟踪器
+
+关闭 HyaStar 和避障，只启动 `simple_follow_node`：
+
+```bash
+ros2 launch c305_car system_bringup.launch.py \
+  control_mode:=path_tracking \
+  localization_mode:=none \
+  use_em_planner:=false \
+  use_avoidance:=false \
+  gui:=true \
+  rviz:=true
+```
+
+手动发送测试路径：
+
+```bash
+ros2 topic pub --once /planning/global_path nav_msgs/msg/Path \
+"{header: {frame_id: map}, poses: [
+  {header: {frame_id: map}, pose: {position: {x: 0.0, y: 0.0}, orientation: {w: 1.0}}},
+  {header: {frame_id: map}, pose: {position: {x: 0.5, y: 0.0}, orientation: {w: 1.0}}},
+  {header: {frame_id: map}, pose: {position: {x: 1.0, y: 0.0}, orientation: {w: 1.0}}}
+]}"
+```
+
+检查路径和控制输出：
+
+```bash
+ros2 topic echo /planning/global_path --once
+ros2 topic hz /control_cmd
+ros2 topic echo /vehicle_info
+```
+
+### 6.9 单独测试 SLAM
+
+启动基础仿真时关闭默认 `map -> odom` 静态 TF：
+
+```bash
+ros2 launch c305_car gazebo_c305_car.launch.py \
+  publish_map_to_odom:=false \
+  sim_adapter_command_bridge:=false
+```
+
+另开终端启动 SLAM：
+
+```bash
+ros2 launch slam_toolbox online_async_launch.py \
+  use_sim_time:=true \
+  slam_params_file:=/home/wjg/projects/car_simulation/install/c305_car/share/c305_car/config/slam_c305.yaml
+```
+
+随后启动键盘节点控制车辆。单独调试时必须保证没有其他节点发布 `map -> odom`。
+
+### 6.10 单独测试 AMCL 与 Nav2
+
+推荐先使用总体启动验证，因为总体启动会自动处理地图、生命周期节点、参数重写和 TF 发布权：
+
+```bash
+ros2 launch c305_car system_bringup.launch.py \
+  control_mode:=nav2 \
+  localization_mode:=amcl \
+  gui:=true \
+  rviz:=true
+```
+
+定位节点检查：
+
+```bash
+ros2 lifecycle get /map_server
+ros2 lifecycle get /amcl
+ros2 topic echo /amcl_pose --once
+```
+
+Nav2 检查：
+
+```bash
+ros2 action list | grep navigate
+ros2 topic echo /plan --once
+ros2 topic echo /cmd_vel
+```
+
+## 7. YOLO 前相机检测
+
+YOLO 是可选功能。先安装独立 Python 环境：
+
+```bash
+sudo apt install -y python3-pip python3.10-venv
+python3 -m venv /home/wjg/.local/yolo_ros
+
+/home/wjg/.local/yolo_ros/bin/pip install --upgrade pip
+/home/wjg/.local/yolo_ros/bin/pip install \
+  -r /home/wjg/projects/car_simulation/src/c305_car/requirements-yolo-cpu.txt
+```
+
+验证依赖时使用虚拟环境自己的解释器：
+
+```bash
+"$HOME/.local/yolo_ros/bin/python" -c \
+  'import torch, ultralytics; print(torch.__version__, ultralytics.__version__)'
+```
+
+ROS 2 本身仍使用系统 Python 3.10。`yolo_front.launch.py` 会将独立环境的 site-packages 加入 YOLO 节点的 `PYTHONPATH`，不要在 Conda Python 或系统 Python 中安装这组推理依赖。
+
+单独启动检测节点：
+
+```bash
+ros2 launch c305_car yolo_front.launch.py \
+  input_image_topic:=/camera_front/image_raw \
+  input_camera_info_topic:=/camera_front/camera_info \
+  device:=cpu
+```
+
+随总体系统启动：
+
+```bash
+ros2 launch c305_car system_bringup.launch.py \
+  control_mode:=none \
+  localization_mode:=none \
+  use_yolo:=true \
+  yolo_device:=cpu
+```
+
+当前 `yolo_front.launch.py` 只启动检测节点，默认命名空间为 `/yolo_front`，主要输出为：
+
+```text
+/yolo_front/detections
+```
+
+检查检测结果：
+
+```bash
+ros2 topic info /yolo_front/detections -v --no-daemon --spin-time 3
+ros2 topic echo /yolo_front/detections yolo_msgs/msg/DetectionArray \
+  --no-daemon --spin-time 3
+```
+
+图像查看：
+
+```bash
+ros2 run rqt_image_view rqt_image_view
+```
+
+在 rqt 下拉框选择 `/camera_front/image_raw`。若列表为空，刷新话题列表并确认 Gazebo 正在发布图像：
+
+```bash
+ros2 topic info /camera_front/image_raw -v --no-daemon --spin-time 3
+ros2 topic hz /camera_front/image_raw
+```
+
+实际识别测试时，把清晰可见的行人或汽车放到相机视野内，观察 detection 数组中的 `class_name`、`score` 和 `bbox`。空场景返回空数组 `[]` 属于正常结果。项目含 `src/c305_car/models/yolo_test_person/model.sdf` 作为 Gazebo 本地静态人形网格模型。模型可以通过 `/spawn_entity` 生成，但是否会被 YOLO 识别取决于网格外观和相机画面；普通几何方箱不保证能被分类为行人。
+
+在车头前方约 1.5 m 生成测试行人：
+
+```bash
+ros2 run gazebo_ros spawn_entity.py \
+  -entity yolo_test_person \
+  -x 1.5 -y 0 -z 0 -Y 3.14159 \
+  -file /home/wjg/projects/car_simulation/src/c305_car/models/yolo_test_person/model.sdf
+```
+
+确认实体位置并在 Gazebo 画面中检查它是否处于相机视野：
+
+```bash
+gz model -m yolo_test_person -p
+```
+
+测试后移除实体：
+
+```bash
+gz model -m yolo_test_person -d
+```
+
+启动检测时不需要重启已运行的 Gazebo：
+
+```bash
+ros2 launch c305_car yolo_front.launch.py \
+  input_image_topic:=/camera_front/image_raw \
+  input_camera_info_topic:=/camera_front/camera_info \
+  device:=cpu use_sim_time:=true
+```
+
+真实小车文档中的 `dbg_image`、边界框 Marker 和 tracking 由额外的调试或跟踪节点产生，不属于当前 `yolo_front.launch.py` 的默认启动内容。
+
+如果 Python 包安装在其他目录，通过 `YOLO_PYTHONPATH` 指定：
+
+```bash
+export YOLO_PYTHONPATH=/path/to/python3.10/site-packages
+```
+
+## 8. 主要话题和坐标系
+
+### 8.1 控制与状态
+
+| 话题 | 类型 | 说明 |
+|---|---|---|
+| `/cmd_vel` | `geometry_msgs/msg/Twist` | 标准车体速度指令 |
+| `/control_cmd` | `car_msg/msg/VehicleState` | 路径跟踪算法控制指令 |
+| `/vehicle_info` | `car_msg/msg/VehicleState` | 仿真实际车速、转角和制动反馈 |
+| `/vehicle_state` | `car_msg/msg/VehicleState` | 兼容状态反馈 |
+| `/ackermann_cmd_vel` | `geometry_msgs/msg/Twist` | 送入后轮控制器的内部指令 |
+| `/steering_controller/commands` | `std_msgs/msg/Float64MultiArray` | 左右前轮转角 |
+| `/odom` | `nav_msgs/msg/Odometry` | 里程计 |
+| `/joint_states` | `sensor_msgs/msg/JointState` | 车轮和转向关节状态 |
+
+### 8.2 传感器
+
+| 话题 | 类型 | 坐标系 |
+|---|---|---|
+| `/scan` | `sensor_msgs/msg/LaserScan` | `lidar` |
+| `/rslidar_points` | `sensor_msgs/msg/PointCloud2` | `rslidar` |
+| `/imu/raw` | `sensor_msgs/msg/Imu` | `imu_link` |
+| `/imu` | `sensor_msgs/msg/Imu` | `imu_link` |
+| `/camera_front/image_raw` | `sensor_msgs/msg/Image` | `camera_front_optical_frame` |
+| `/camera_rear/image_raw` | `sensor_msgs/msg/Image` | `camera_rear_optical_frame` |
+| `/camera_left/image_raw` | `sensor_msgs/msg/Image` | `camera_left_optical_frame` |
+| `/camera_right/image_raw` | `sensor_msgs/msg/Image` | `camera_right_optical_frame` |
+| `/sync/image` | `sensor_msgs/msg/Image` | 保留输入图像坐标系 |
+| `/sync/points` | `sensor_msgs/msg/PointCloud2` | 保留输入点云坐标系 |
+
+### 8.3 TF 发布权
+
+```text
+map -> odom -> base_link -> 车辆部件和传感器
+```
+
+| 模式 | `map -> odom` 发布者 |
 |---|---|
-| 鱼眼畸变 | Gazebo 原生相机不支持，用 150° FOV 近似 |
-| 前轮转向 | 已按阿克曼几何计算内外轮差角；满舵时内轮超过 ±0.5 rad 会被关节限位截断 |
-| 前轮驱动 | 被动随动，不参与驱动 |
-| GNSS | 只有外观，没有传感器插件 |
-| 材质 | 使用自定义 `.material` 脚本实现半透明；关闭了光照（`lighting off`），颜色为纯色，无明暗渐变 |
-| 半透明遮挡 | 关闭了深度写入（`depth_write off`），多个半透明面重叠时前后排序可能不完美 |
-| 三维雷达性能 | 使用 CPU ray 保证无显示环境可运行；VMware 中仿真可能低于实时速度 |
+| `localization_mode:=none` | `sim_map_to_odom` 静态节点 |
+| `localization_mode:=slam` | `slam_toolbox` |
+| `localization_mode:=amcl` | `amcl` |
 
+同一个 TF 只能有一个发布者。统一启动文件会自动切换；手动拆分节点时需要自行关闭静态 TF。
 
----
+## 9. 调试和验收命令
 
-*文档中的命令均基于 `~/Simulation_study/car_simulation` 路径，若项目位置不同请自行替换。*
+### 9.1 检查节点
+
+```bash
+ros2 node list | sort
+```
+
+基础仿真应包含：
+
+```text
+/controller_manager
+/robot_state_publisher
+/cmd_vel_to_ackermann
+/c305_sim_adapter
+/imu_conditioner
+```
+
+### 9.2 检查话题连接
+
+```bash
+ros2 topic info /cmd_vel --verbose
+ros2 topic info /control_cmd --verbose
+ros2 topic info /vehicle_info --verbose
+ros2 topic info /scan --verbose
+```
+
+在 `teleop` 模式下，启动键盘节点前 `/cmd_vel` 应没有发布者；启动后发布者应为键盘节点。
+
+在 `path_tracking` 模式下：
+
+- `/control_cmd` 发布端应包含 `simple_follow_node`。
+- `/control_cmd` 订阅端应包含 `c305_sim_adapter`。
+- `/cmd_vel` 发布端应包含 `c305_sim_adapter`。
+
+### 9.3 检查 TF
+
+```bash
+ros2 run tf2_ros tf2_echo map base_link
+ros2 run tf2_ros tf2_echo base_link lidar
+ros2 run tf2_tools view_frames
+```
+
+也可以实时查看 TF 树：
+
+```bash
+ros2 run rqt_tf_tree rqt_tf_tree
+```
+
+### 9.4 检查系统频率
+
+```bash
+ros2 topic hz /odom
+ros2 topic hz /scan
+ros2 topic hz /rslidar_points
+ros2 topic hz /imu
+ros2 topic hz /camera_front/image_raw
+```
+
+Gazebo 实际频率会受计算机性能和实时因子影响。调试重点是数据持续发布、时间戳递增、类型正确且 TF 连通。
+
+### 9.5 检查 Nav2 生命周期
+
+```bash
+ros2 lifecycle get /map_server
+ros2 lifecycle get /amcl
+ros2 lifecycle get /planner_server
+ros2 lifecycle get /controller_server
+```
+
+正常导航时这些节点应处于 `active` 状态。
+
+## 10. 常见问题
+
+### 10.1 `ros2：未找到命令`
+
+当前终端没有加载 ROS 2：
+
+```bash
+source /opt/ros/humble/setup.bash
+```
+
+### 10.2 `Package 'c305_car' not found`
+
+工作区未编译或当前终端未加载：
+
+```bash
+cd /home/wjg/projects/car_simulation
+source /opt/ros/humble/setup.bash
+source /home/wjg/projects/auto_driving/install/setup.bash
+colcon build --symlink-install
+source install/setup.bash
+```
+
+### 10.3 `Package 'orin_launch' not found`
+
+仿真统一入口已经放在 `c305_car`，使用：
+
+```bash
+ros2 launch c305_car system_bringup.launch.py
+```
+
+### 10.4 键盘控制不了小车
+
+确认使用：
+
+```text
+control_mode:=teleop
+```
+
+不要在 `path_tracking` 或 `nav2` 模式下同时运行键盘节点。检查控制权：
+
+```bash
+ros2 topic info /cmd_vel --verbose
+```
+
+键盘终端必须保持为当前活动窗口。`j`、`l` 是原地旋转，对阿克曼车无效；使用 `u`、`i`、`o`、`m`、`,`、`.`。
+
+### 10.5 小车只能短暂移动
+
+底盘带有约 `0.5 s` 的指令超时。使用键盘时按住或连续按键；手动发布时使用 `-r 10` 持续发送：
+
+```bash
+ros2 topic pub -r 10 /cmd_vel geometry_msgs/msg/Twist \
+  "{linear: {x: 0.3}, angular: {z: 0.0}}"
+```
+
+### 10.6 Gazebo 启动失败或端口被占用
+
+先正常关闭旧启动终端。确认没有残留进程：
+
+```bash
+pgrep -af 'gzserver|gzclient|ros2 launch'
+```
+
+必要时只结束确认属于本项目的残留进程，然后重新启动。
+
+### 10.7 SLAM 或 AMCL 出现 TF 冲突
+
+通常是两个节点同时发布 `map -> odom`。使用统一启动入口，并选择正确的 `localization_mode`。手动启动 SLAM 或 AMCL 时，需要设置：
+
+```text
+publish_map_to_odom:=false
+```
+
+### 10.8 Nav2 接收目标后不移动
+
+依次检查：
+
+```bash
+ros2 topic echo /amcl_pose --once
+ros2 action list | grep navigate
+ros2 topic echo /plan --once
+ros2 topic echo /cmd_vel
+ros2 run tf2_ros tf2_echo map base_link
+```
+
+同时确认目标点位于地图空闲区域，初始位姿正确，并且没有键盘或路径跟踪节点占用 `/cmd_vel`。
+
+### 10.9 相机没有图像
+
+检查图像话题和 Gazebo 日志：
+
+```bash
+ros2 topic list | grep camera
+ros2 topic hz /camera_front/image_raw
+```
+
+虚拟机图形性能不足时，相机频率会降低。无显示环境下使用相机功能时，还需要保证 Gazebo 渲染环境可用。
+
+### 10.10 修改了配置但运行结果没有变化
+
+重新编译并重新加载工作区：
+
+```bash
+cd /home/wjg/projects/car_simulation
+colcon build --symlink-install --packages-select c305_car c305_sim_adapter
+source install/setup.bash
+```
+
+然后关闭旧的 launch 进程再重新启动。
+
+## 11. 当前限制
+
+- Gazebo Classic 已经停止上游维护，但本项目当前仍基于 Gazebo Classic 11。
+- GNSS 天线目前只有模型，没有 GNSS 传感器数据插件。
+- 相机使用大视场角模拟广角效果，不包含真实鱼眼畸变模型。
+- YOLO CPU 依赖清单和本地权重已具备，实际识别效果取决于目标模型、相机视野和光照，部署到 GPU 还需匹配 CUDA/PyTorch 版本。
+- 仿真传感器频率与 Gazebo 实时因子相关，虚拟机负载高时会降低。
+- `auto_driving` 中算法行为由其实车源码决定，仿真侧只通过参数、话题和接口适配。
+
+## 12. 相关文件
+
+| 文件 | 用途 |
+|---|---|
+| `src/c305_car/launch/system_bringup.launch.py` | 总体启动入口 |
+| `src/c305_car/launch/gazebo_c305_car.launch.py` | 基础 Gazebo 仿真 |
+| `src/c305_car/config/controllers.yaml` | ros2_control 控制器参数 |
+| `src/c305_car/config/slam_c305.yaml` | SLAM 参数 |
+| `src/c305_car/config/nav2_c305_ackermann.yaml` | Nav2 与 AMCL 参数 |
+| `src/c305_car/config/emplanner_c305.yaml` | HyaStar 仿真参数 |
+| `src/c305_car/maps/gazebo/gazebo_world.yaml` | 默认 Gazebo 导航地图 |
+| `src/c305_car/scripts/cmd_vel_to_ackermann.py` | Twist 到阿克曼控制转换 |
+| `src/c305_sim_adapter/c305_sim_adapter/sim_adapter.py` | 实车控制接口与仿真底盘适配 |
+| `src/c305_sim_adapter/c305_sim_adapter/sensor_sync.py` | 相机与点云时间同步 |
+| `docs/仿真小车分步验证文档.md` | 当前环境下的分步验收命令、实测值和已知问题 |
+| `仿真小车两周工作总结.md` | 功能验证结果和适配记录 |

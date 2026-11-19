@@ -38,6 +38,8 @@ class C305SimAdapter(Node):
             self.declare_parameter('feedback_rate', 20.0).value)
         self.publish_vehicle_state = bool(
             self.declare_parameter('publish_vehicle_state', True).value)
+        self.enable_command_bridge = bool(
+            self.declare_parameter('enable_command_bridge', True).value)
         self.simulated_battery = float(
             self.declare_parameter('simulated_battery', 100.0).value)
 
@@ -48,7 +50,9 @@ class C305SimAdapter(Node):
         if self.feedback_rate <= 0.0 or self.command_timeout <= 0.0:
             raise ValueError('feedback_rate and command_timeout must be positive')
 
-        self.cmd_pub = self.create_publisher(Twist, '/cmd_vel', 10)
+        self.cmd_pub = None
+        if self.enable_command_bridge:
+            self.cmd_pub = self.create_publisher(Twist, '/cmd_vel', 10)
         self.info_pub = self.create_publisher(
             VehicleState, '/vehicle_info', 10)
         self.state_pub = None
@@ -56,8 +60,9 @@ class C305SimAdapter(Node):
             self.state_pub = self.create_publisher(
                 VehicleState, '/vehicle_state', 10)
 
-        self.create_subscription(
-            VehicleState, '/control_cmd', self._on_control_cmd, 10)
+        if self.enable_command_bridge:
+            self.create_subscription(
+                VehicleState, '/control_cmd', self._on_control_cmd, 10)
         self.create_subscription(Odometry, '/odom', self._on_odom, 10)
         self.create_subscription(
             JointState, '/joint_states', self._on_joint_states, 10)
@@ -71,21 +76,25 @@ class C305SimAdapter(Node):
 
         period = 1.0 / self.feedback_rate
         self.create_timer(period, self._publish_feedback)
-        self.create_timer(min(0.05, self.command_timeout / 2.0),
-                          self._command_watchdog)
+        if self.enable_command_bridge:
+            self.create_timer(min(0.05, self.command_timeout / 2.0),
+                              self._command_watchdog)
 
         self.get_logger().info(
             'c305 simulation adapter started: '
             f'wheelbase={self.wheelbase:.3f} m, '
             f'track={self.track_width:.3f} m, '
             f'max_steer={math.degrees(self.max_steering_angle):.2f} deg, '
-            f'timeout={self.command_timeout:.2f} s')
+            f'timeout={self.command_timeout:.2f} s, '
+            f'command_bridge={self.enable_command_bridge}')
 
     @staticmethod
     def _clamp(value: float, lower: float, upper: float) -> float:
         return max(lower, min(upper, value))
 
     def _publish_stop(self) -> None:
+        if self.cmd_pub is None:
+            return
         stop = Twist()
         stop.linear.x = 0.0
         stop.angular.z = 0.0

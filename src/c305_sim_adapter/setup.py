@@ -25,6 +25,7 @@ setup(
         'console_scripts': [
             'sim_adapter = c305_sim_adapter.sim_adapter:main',
             'imu_conditioner = c305_sim_adapter.imu_conditioner:main',
+            'sensor_sync = c305_sim_adapter.sensor_sync:main',
         ],
     },
 )

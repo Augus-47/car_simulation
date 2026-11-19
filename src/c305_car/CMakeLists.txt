@@ -23,12 +23,15 @@ if(BUILD_TESTING)
   ament_lint_auto_find_test_dependencies()
 endif()
 
-install(DIRECTORY launch urdf config maps meshes media worlds weights
+install(DIRECTORY launch urdf config maps meshes media models worlds weights
   DESTINATION share/${PROJECT_NAME}
 )
 
 # /cmd_vel -> 阿克曼转向桥接节点
-install(PROGRAMS scripts/cmd_vel_to_ackermann.py
+install(PROGRAMS
+  scripts/cmd_vel_to_ackermann.py
+  scripts/create_square_circle_map.py
+  scripts/generate_world_from_map.py
   DESTINATION lib/${PROJECT_NAME}
 )
 

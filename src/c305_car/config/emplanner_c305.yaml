@@ -1,0 +1,36 @@
+/**:
+  ros__parameters:
+    time_limit: 30000.0
+    max_turning_ratio: 0.3
+    turning_steps: 1
+    theta_size: 120
+    angle_goal_range: 6.0
+    lateral_goal_range: 0.5
+    longitudinal_goal_range: 0.5
+    curve_weight: 0.5
+    reverse_weight: 0.7
+    direction_change_weight: 2.0
+    obstacle_threshold: 100
+    wheel_radius: 0.175
+    wheel_width: 0.120
+    wheelbase: 0.820
+    track_width: 0.750
+    vehicle_length: 1.440
+    vehicle_width: 0.880
+    vehicle_height: 1.010
+    max_steering_angle: 0.5
+    collision_margin: 0.06
+    vehicle_base_to_rear: 0.720
+    map_frame_id: map
+    robot_frame_id: base_link
+    astar:
+      search_method: forward
+      only_behind_solutions: false
+      use_back: false
+      adapt_expansion_distance: true
+      expansion_distance: 0.2
+      near_goal_distance: 3.0
+      distance_heuristic_weight: 2.0
+      smoothness_weight: 0.5
+      obstacle_distance_weight: 1.75
+      goal_lat_distance_weight: 5.0

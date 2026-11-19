@@ -1,0 +1,15 @@
+<?xml version="1.0"?>
+<sdf version="1.6">
+  <model name="yolo_test_person">
+    <static>true</static>
+    <link name="body">
+      <visual name="person">
+        <geometry>
+          <mesh>
+            <uri>file:///usr/share/gazebo-11/media/models/stand.dae</uri>
+          </mesh>
+        </geometry>
+      </visual>
+    </link>
+  </model>
+</sdf>

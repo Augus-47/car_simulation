@@ -24,7 +24,7 @@ def generate_launch_description():
     xacro_path = os.path.join(pkg_path, 'urdf', 'c305_car.urdf.xacro')
     rviz_path = os.path.join(pkg_path, 'config', 'display_c305_car.rviz')
     default_world_path = os.path.join(
-        pkg_path, 'worlds', 'perception_test.world')
+        pkg_path, 'worlds', 'map4.world')
     gazebo_launch_path = os.path.join(
         get_package_share_directory('gazebo_ros'), 'launch', 'gazebo.launch.py')
 
@@ -36,7 +36,17 @@ def generate_launch_description():
     spawn_z = LaunchConfiguration('z')
     steering_bridge_enabled = LaunchConfiguration('steering_bridge')
     sim_adapter_enabled = LaunchConfiguration('sim_adapter')
+    sim_adapter_command_bridge = LaunchConfiguration(
+        'sim_adapter_command_bridge')
     publish_map_to_odom = LaunchConfiguration('publish_map_to_odom')
+
+    # Raise CycloneDDS's default automatic participant-index ceiling (9).
+    # Gazebo, RViz, adapters, controllers and CLI monitors can exceed it.
+    cyclonedds_uri = SetEnvironmentVariable(
+        'CYCLONEDDS_URI',
+        'file://' + os.path.join(
+            pkg_path, 'config', 'cyclonedds_localhost.xml'),
+    )
 
     # Expand Xacro in-process and remove XML comments.  gazebo_ros2_control on
     # ROS 2 Humble forwards robot_description through the RCL parameter parser;
@@ -144,14 +154,22 @@ def generate_launch_description():
         output='screen',
     )
 
-    load_controllers = RegisterEventHandler(
+    load_joint_state_broadcaster = RegisterEventHandler(
         OnProcessExit(
             target_action=spawn_entity,
-            on_exit=[
-                joint_state_broadcaster,
-                diff_drive_controller,
-                steering_controller,
-            ],
+            on_exit=[joint_state_broadcaster],
+        )
+    )
+    load_diff_drive_controller = RegisterEventHandler(
+        OnProcessExit(
+            target_action=joint_state_broadcaster,
+            on_exit=[diff_drive_controller],
+        )
+    )
+    load_steering_controller = RegisterEventHandler(
+        OnProcessExit(
+            target_action=diff_drive_controller,
+            on_exit=[steering_controller],
         )
     )
 
@@ -167,6 +185,12 @@ def generate_launch_description():
             'track_width': 0.75,          # 2 * wheel_y
             'max_steering_angle': 0.5,    # 最大中心转角
             'max_wheel_steering_angle': 0.60,
+            'use_sim_time': use_sim_time,
+            'max_speed': 2.0,
+            'max_acceleration': 0.5,
+            'max_deceleration': 1.0,
+            'max_lateral_acceleration': 1.5,
+            'command_timeout': 0.5,
             'ackermann': True,
         }],
         condition=IfCondition(steering_bridge_enabled),
@@ -188,8 +212,15 @@ def generate_launch_description():
             'max_reverse_speed': 0.12,
             'command_timeout': 0.5,
             'publish_vehicle_state': True,
+            'enable_command_bridge': ParameterValue(
+                sim_adapter_command_bridge, value_type=bool),
         }],
         condition=IfCondition(sim_adapter_enabled),
+        # CycloneDDS can transiently fail to create one participant while the
+        # Gazebo plugins and ROS nodes all start together. Retry instead of
+        # leaving the VehicleState control chain disconnected.
+        respawn=True,
+        respawn_delay=2.0,
         output='screen',
     )
 
@@ -245,14 +276,20 @@ def generate_launch_description():
             'sim_adapter', default_value='true',
             description='是否启动 VehicleState 仿真底盘适配器'),
         DeclareLaunchArgument(
+            'sim_adapter_command_bridge', default_value='true',
+            description='是否将 /control_cmd 转换并发布到 /cmd_vel'),
+        DeclareLaunchArgument(
             'publish_map_to_odom', default_value='true',
             description='发布仿真默认 map->odom；AMCL/SLAM 接管时设为 false'),
+        cyclonedds_uri,
         robot_state_publisher,
         map_to_odom,
         gazebo_resource_path,
         gazebo,
         spawn_entity,
-        load_controllers,
+        load_joint_state_broadcaster,
+        load_diff_drive_controller,
+        load_steering_controller,
         steering_bridge,
         sim_adapter,
         imu_conditioner,

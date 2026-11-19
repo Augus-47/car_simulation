@@ -23,6 +23,11 @@
   <exec_depend>nav2_common</exec_depend>
   <exec_depend>nav2_map_server</exec_depend>
   <exec_depend>nav2_lifecycle_manager</exec_depend>
+  <exec_depend>slam_toolbox</exec_depend>
+  <exec_depend>emplanner</exec_depend>
+  <exec_depend>car_simple_follow</exec_depend>
+  <exec_depend>laser_avoid</exec_depend>
+  <exec_depend>yolo_ros</exec_depend>
   <!-- Gazebo Classic 仿真依赖 -->
   <exec_depend>gazebo_ros</exec_depend>
   <exec_depend>gazebo_ros2_control</exec_depend>
