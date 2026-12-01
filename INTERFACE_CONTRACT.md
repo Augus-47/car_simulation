@@ -36,7 +36,7 @@ map -> odom -> base_link -> rslidar
                          -> camera_right_link
 ```
 
-- `base_link`：车辆主体坐标系，x 向前、y 向左、z 向上。
+- `base_link`：仿真中位于后轴中点的地面投影，x 向前、y 向左、z 向上。`base_footprint` 与它重合，`chassis_center` 在其前方 0.41 m。旧目标若记录的是车体中心，需沿目标朝向反向平移 0.41 m，才能保持原停车姿态。
 - `rslidar`：三维雷达测量原点，x 向前、y 向左、z 向上。
 - `imu_link`：IMU 测量坐标系，遵循 ROS REP-103。
 - 当前相机消息使用 `camera_*_link`。需要严格投影或三维融合时，应再增加对应的 `camera_*_optical_frame`（z 向前、x 向右、y 向下），并让图像消息使用 optical frame。

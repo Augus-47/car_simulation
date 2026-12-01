@@ -27,27 +27,25 @@
     <!-- 上层平台 -->
     <xacro:property name="platform_length"    value="1.20"/>
     <xacro:property name="platform_width"     value="0.76"/>
-    <xacro:property name="platform_thickness" value="0.06"/>
-    <xacro:property name="platform_z"         value="0.32"/>
-    <xacro:property name="platform_top_z"     value="${platform_z + platform_thickness/2}"/>
-    <!-- 前后面板：倾斜边（沿斜面方向）收短，只保留上层平台顶面以上的部分；
-         下沿刚好落在平台顶面上。宽度按车轮内缘左右各留 5cm。 -->
+    <xacro:property name="platform_thickness" value="0.03"/> <!-- 暂用 3 cm，待实测 -->
+    <xacro:property name="frame_lower_edge_z" value="0.435"/> <!-- 黑框直接落在平台顶面 -->
+    <xacro:property name="platform_top_z"     value="${frame_lower_edge_z}"/>
+    <xacro:property name="platform_z"         value="${platform_top_z - platform_thickness/2}"/>
+    <!-- 前后面板的最高点与平台顶面齐平，给黑框底部留出安装面。 -->
     <xacro:property name="panel_tilt"      value="0.3"/>           <!-- 倾斜角 rad -->
     <xacro:property name="panel_length"    value="0.17"/>
     <xacro:property name="panel_width"     value="${platform_width}"/>
     <xacro:property name="panel_thickness" value="0.05"/>
-    <!-- 下沉量：让面板下表面在「平台外沿处」正好与平台顶面齐平，从侧面看不到缝。
-         = (l/2)·sinθ + (l/2 - 0.03)·tanθ，其中 0.03 是面板相对平台外沿的前后偏移 -->
-    <xacro:property name="panel_sink" value="${(panel_length/2)*math.sin(panel_tilt) + (panel_length/2 - 0.03)*math.tan(panel_tilt)}"/>
-    <xacro:property name="panel_z" value="${platform_top_z + (panel_length/2)*math.sin(panel_tilt) + (panel_thickness/2)*math.cos(panel_tilt) - panel_sink}"/>
+    <xacro:property name="panel_half_height" value="${(panel_length*math.sin(panel_tilt) + panel_thickness*math.cos(panel_tilt))/2}"/>
+    <xacro:property name="panel_z" value="${platform_top_z - panel_half_height}"/>
     <!-- 左右侧板：顶面对齐平台顶面，底面抬高到车轮顶点以上 2cm，避免与车轮相交 -->
     <xacro:property name="side_length"    value="1.10"/>
     <xacro:property name="side_width"     value="0.06"/>
-    <xacro:property name="side_top_z"     value="${platform_top_z}"/>          <!-- 0.462 -->
+    <xacro:property name="side_top_z"     value="${platform_top_z}"/>
     <xacro:property name="side_clearance" value="0.02"/>                        <!-- 离轮顶 2cm -->
     <!-- 车轮顶 z = 车轮中心(半径) + 半径 = 2 × 0.225L/2 = 0.225L（轮胎半径沿宽度不变，取最高点） -->
     <xacro:property name="side_bottom_z"  value="${wheel_diameter + side_clearance}"/>
-    <xacro:property name="side_height"    value="${side_top_z - side_bottom_z}"/> <!-- 0.082 -->
+    <xacro:property name="side_height"    value="${side_top_z - side_bottom_z}"/>
     <xacro:property name="side_z"         value="${(side_top_z + side_bottom_z)/2}"/>
     <xacro:property name="side_y"         value="0.35"/>
 
@@ -75,37 +73,38 @@
 
     <!-- ================================================================== -->
     <!-- 五、上层黑色金属框架主体                                               -->
-    <!--   下底 60cm、上边 40cm，下底两头各竖直向上 20cm，两条斜边连到上边，        -->
-    <!--   总高 50cm。框架左右宽度（y 方向）保持 0.68m。                         -->
+    <!-- 总长、总高和总宽按外沿测量，方管按 2 cm 外宽建模。 -->
     <!-- ================================================================== -->
-    <xacro:property name="hex_bottom"     value="0.60"/>           <!-- 下底（前后方向） -->
-    <xacro:property name="hex_top"        value="0.40"/>           <!-- 上边（前后方向） -->
-    <xacro:property name="hex_vert"       value="0.20"/>           <!-- 竖直边高度 -->
-    <xacro:property name="hex_height"     value="0.50"/>           <!-- 框架总高 -->
-    <xacro:property name="frame_width"    value="0.68"/>           <!-- 框架左右宽度 -->
-    <xacro:property name="frame_bottom_z" value="${platform_top_z}"/>  <!-- 框架坐落在白色平台上 -->
+    <xacro:property name="pillar_cross"   value="0.02"/>
+    <xacro:property name="frame_total_length" value="1.18"/>
+    <xacro:property name="frame_total_height" value="0.48"/>
+    <xacro:property name="frame_rear_edge_x" value="-0.175"/> <!-- 相对后轴中点 -->
+    <xacro:property name="pent_bottom"    value="0.26"/> <!-- 外立柱到相邻内立柱的中心距 -->
+    <xacro:property name="hex_bottom"     value="${frame_total_length - pillar_cross - 2*pent_bottom}"/>
+    <xacro:property name="hex_top"        value="0.36"/>           <!-- 顶梁长度 -->
+    <xacro:property name="hex_vert"       value="${0.22 - pillar_cross}"/> <!-- 肩部横梁顶面高 22 cm -->
+    <xacro:property name="hex_height"     value="${frame_total_height - pillar_cross}"/>
+    <xacro:property name="frame_outer_width" value="0.47"/>
+    <xacro:property name="frame_width"    value="${frame_outer_width - pillar_cross}"/> <!-- 左右侧方管中心距 -->
+    <xacro:property name="frame_center_x" value="${frame_rear_edge_x + frame_total_length/2 - wheel_x}"/>
+    <xacro:property name="frame_bottom_z" value="${frame_lower_edge_z + pillar_cross/2}"/>
 
-    <xacro:property name="hex_half_bottom" value="${hex_bottom/2}"/>                       <!-- 0.30 -->
-    <xacro:property name="hex_half_top"    value="${hex_top/2}"/>                          <!-- 0.20 -->
-    <xacro:property name="slant_run"       value="${hex_half_bottom - hex_half_top}"/>     <!-- 斜边水平投影 0.10 -->
-    <xacro:property name="slant_rise"      value="${hex_height - hex_vert}"/>              <!-- 斜边竖直投影 0.30 -->
+    <xacro:property name="hex_half_bottom" value="${hex_bottom/2}"/>
+    <xacro:property name="hex_half_top"    value="${hex_top/2}"/>
+    <xacro:property name="slant_run"       value="${hex_half_bottom - hex_half_top}"/>
+    <xacro:property name="slant_rise"      value="${hex_height - hex_vert}"/>
     <xacro:property name="slant_len"       value="${math.sqrt(slant_run*slant_run + slant_rise*slant_rise)}"/>
     <xacro:property name="slant_angle"     value="${math.atan2(slant_run, slant_rise)}"/>
-    <xacro:property name="frame_half_w"    value="${frame_width/2}"/>                      <!-- 0.34 -->
-    <xacro:property name="frame_top_z"     value="${frame_bottom_z + hex_height}"/>
-    <xacro:property name="pillar_cross"    value="0.02"/>                                  <!-- 框架柱子宽度 -->
+    <xacro:property name="frame_half_w"    value="${frame_width/2}"/>
 
-    <!-- 两侧五边形（梯形切角：下底 25cm、上底 20cm、靠六边形一侧竖边 20cm、外侧竖边 10cm，斜边直接连起来。前后镜像对称） -->
-    <xacro:property name="pent_bottom"    value="0.25"/>                             <!-- 下底 25cm -->
-    <xacro:property name="pent_top"       value="0.20"/>                             <!-- 上底 20cm -->
-    <xacro:property name="pent_outer"     value="0.10"/>                             <!-- 外侧短竖边 10cm（靠六边形一侧 20cm = hex_vert） -->
-    <xacro:property name="pent_outer_x"   value="${hex_half_bottom + pent_bottom}"/> <!-- 五边形外缘 x = 0.55 -->
-    <xacro:property name="pent_top_x"     value="${hex_half_bottom + pent_top}"/>    <!-- 顶边外端 x = 0.50 -->
-    <xacro:property name="pent_slant_run"  value="${pent_bottom - pent_top}"/>       <!-- 斜边水平投影 0.05 -->
-    <xacro:property name="pent_slant_rise" value="${hex_vert - pent_outer}"/>        <!-- 斜边竖直投影 0.10 -->
+    <xacro:property name="pent_outer_x"   value="${(frame_total_length - pillar_cross)/2}"/>
+    <xacro:property name="pent_top"       value="0.18"/>
+    <xacro:property name="pent_outer"     value="${0.14 - pillar_cross/2}"/>
+    <xacro:property name="pent_top_x"     value="${hex_half_bottom + pent_top}"/>
+    <xacro:property name="pent_slant_run"  value="${pent_bottom - pent_top}"/>
+    <xacro:property name="pent_slant_rise" value="${hex_vert - pent_outer}"/>
     <xacro:property name="pent_slant_len"   value="${math.sqrt(pent_slant_run*pent_slant_run + pent_slant_rise*pent_slant_rise)}"/>
     <xacro:property name="pent_slant_angle" value="${math.atan2(pent_slant_run, pent_slant_rise)}"/>
-    <xacro:property name="frame_total_length" value="${2*pent_outer_x}"/>            <!-- 框架 x 向总宽 1.10 -->
 
     <!-- ================================================================== -->
     <!-- 颜色（RGBA，末位为透明度 alpha）。
@@ -218,9 +217,9 @@
 
     <!-- ================================================================== -->
     <!-- 车轮宏（轮胎 + 轮毂，continuous 关节）                                 -->
-    <!--   parent：转向轮挂在转向节 steer_*_link 下，后轮直接挂在 base_link 下     -->
+    <!--   parent：转向轮挂在转向节 steer_*_link 下，后轮挂在车体中心坐标系下     -->
     <!-- ================================================================== -->
-    <xacro:macro name="wheel" params="name x y hub_y parent:='base_link'">
+    <xacro:macro name="wheel" params="name x y hub_y parent:='chassis_center'">
         <link name="${name}_link">
             <!-- 轮胎 -->
             <visual>
@@ -283,7 +282,7 @@
             <xacro:box_inertia m="0.05" l="0.02" w="0.016" h="0.022"/>
         </link>
         <joint name="${name}_joint" type="fixed">
-            <parent link="base_link"/>
+            <parent link="upper_frame_link"/>
             <child link="${name}_link"/>
             <origin xyz="${x} ${y} ${z}" rpy="0 0 ${yaw}"/>
         </joint>
@@ -302,7 +301,7 @@
     <!-- ================================================================== -->
     <!-- 机器人本体                                                            -->
     <!-- ================================================================== -->
-    <!-- 根参考系：位于底盘几何中心正下方、地面 z=0 处。
+    <!-- 根参考系：位于后轴中点正下方、地面 z=0 处。
          Gazebo 要求每个 link 都有 inertial，故给根 link 一个极小质量。
          质量过大会把整车质心拉低，所以取 0.001kg。 -->
     <link name="base_link">
@@ -313,8 +312,7 @@
         </inertial>
     </link>
 
-    <!-- base_link itself is located at the vehicle's ground projection
-         (x/y at chassis centre, z=0).  Keep a conventional base_footprint
+    <!-- Keep the rear-axle ground projection as the base_footprint
          alias for consumers that require it.  It is intentionally a child:
          odom->base_link is published by diff_drive_controller, therefore
          publishing a second parent for base_link would create an invalid TF
@@ -326,48 +324,55 @@
         <origin xyz="0 0 0" rpy="0 0 0"/>
     </joint>
 
+    <link name="chassis_center"/>
+    <joint name="chassis_center_joint" type="fixed">
+        <parent link="base_link"/>
+        <child link="chassis_center"/>
+        <origin xyz="${wheel_x} 0 0" rpy="0 0 0"/>
+    </joint>
+
     <!-- IMU extrinsic derived from the existing measured transforms in
          auto_driving/src/launch/launch/static_sensors_tf.launch.py:
-         base->rslidar (0.42, 0, 1.0) plus rslidar->imu (0.36, -0.14, -0.55). -->
+         The original chassis-centered IMU mount is retained here. -->
     <link name="imu_link"/>
     <joint name="imu_joint" type="fixed">
-        <parent link="base_link"/>
+        <parent link="chassis_center"/>
         <child link="imu_link"/>
         <origin xyz="0.78 -0.14 0.45" rpy="0 0 0"/>
     </joint>
 
     <!-- 一、黑色底盘（含原中央底部防护罩；前后各比平台短 5cm，宽度距车轮内缘各 5cm） -->
-    <xacro:fixed_box name="chassis_link" parent="base_link"
+    <xacro:fixed_box name="chassis_link" parent="chassis_center"
         xyz="0 0 ${chassis_z}" rpy="0 0 0"
         l="${platform_length - 0.10}" w="${chassis_width}" h="${chassis_thickness}" mass="40" rgba="${c_black}"/>
 
     <!-- 二、白色车身外壳 -->
-    <xacro:fixed_box name="white_body_platform_link" parent="base_link"
+    <xacro:fixed_box name="white_body_platform_link" parent="chassis_center"
         xyz="0 0 ${platform_z}" rpy="0 0 0"
         l="${platform_length}" w="${platform_width}" h="${platform_thickness}" mass="5" rgba="${c_white}"/>
 
-    <xacro:fixed_box name="white_body_front_link" parent="base_link"
+    <xacro:fixed_box name="white_body_front_link" parent="chassis_center"
         xyz="${platform_length/2 - panel_length/2 + 0.03} 0 ${panel_z}" rpy="0 ${-panel_tilt} 0"
         l="${panel_length}" w="${panel_width}" h="${panel_thickness}" mass="2" rgba="${c_white}"/>
 
-    <xacro:fixed_box name="white_body_rear_link" parent="base_link"
+    <xacro:fixed_box name="white_body_rear_link" parent="chassis_center"
         xyz="${-(platform_length/2 - panel_length/2 + 0.03)} 0 ${panel_z}" rpy="0 ${panel_tilt} 0"
         l="${panel_length}" w="${panel_width}" h="${panel_thickness}" mass="2" rgba="${c_white}"/>
 
-    <xacro:fixed_box name="white_body_left_link" parent="base_link"
+    <xacro:fixed_box name="white_body_left_link" parent="chassis_center"
         xyz="0 ${side_y} ${side_z}" rpy="0 0 0"
         l="${side_length}" w="${side_width}" h="${side_height}" mass="2" rgba="${c_white}"/>
 
-    <xacro:fixed_box name="white_body_right_link" parent="base_link"
+    <xacro:fixed_box name="white_body_right_link" parent="chassis_center"
         xyz="0 ${-side_y} ${side_z}" rpy="0 0 0"
         l="${side_length}" w="${side_width}" h="${side_height}" mass="2" rgba="${c_white}"/>
 
-    <!-- 三、前后防撞梁（坐标关系保持原样，挂在 base_link 下） -->
-    <xacro:fixed_box name="front_bumper_link" parent="base_link"
+    <!-- 三、前后防撞梁 -->
+    <xacro:fixed_box name="front_bumper_link" parent="chassis_center"
         xyz="${bumper_x} 0 ${bumper_z}" rpy="0 0 0"
         l="${bumper_cross}" w="${bumper_length}" h="${bumper_cross}" mass="3" rgba="${c_black}"/>
 
-    <xacro:fixed_box name="rear_bumper_link" parent="base_link"
+    <xacro:fixed_box name="rear_bumper_link" parent="chassis_center"
         xyz="${-bumper_x} 0 ${bumper_z}" rpy="0 0 0"
         l="${bumper_cross}" w="${bumper_length}" h="${bumper_cross}" mass="3" rgba="${c_black}"/>
 
@@ -392,21 +397,21 @@
         l="${bumper_rod_l}" w="0.06" h="0.04" mass="0.3" rgba="${c_black}"/>
 
     <!-- 四、车轮悬挂支撑（固定） -->
-    <xacro:fixed_box name="wheel_mount_front_left_link" parent="base_link"
+    <xacro:fixed_box name="wheel_mount_front_left_link" parent="chassis_center"
         xyz="${wheel_x} ${wheel_y} 0.20" rpy="0 0 0"
         l="${mount_length}" w="${mount_width}" h="${mount_height}" mass="1" rgba="${c_darkgray}"/>
-    <xacro:fixed_box name="wheel_mount_front_right_link" parent="base_link"
+    <xacro:fixed_box name="wheel_mount_front_right_link" parent="chassis_center"
         xyz="${wheel_x} ${-wheel_y} 0.20" rpy="0 0 0"
         l="${mount_length}" w="${mount_width}" h="${mount_height}" mass="1" rgba="${c_darkgray}"/>
-    <xacro:fixed_box name="wheel_mount_rear_left_link" parent="base_link"
+    <xacro:fixed_box name="wheel_mount_rear_left_link" parent="chassis_center"
         xyz="${-wheel_x} ${wheel_y} 0.20" rpy="0 0 0"
         l="${mount_length}" w="${mount_width}" h="${mount_height}" mass="1" rgba="${c_darkgray}"/>
-    <xacro:fixed_box name="wheel_mount_rear_right_link" parent="base_link"
+    <xacro:fixed_box name="wheel_mount_rear_right_link" parent="chassis_center"
         xyz="${-wheel_x} ${-wheel_y} 0.20" rpy="0 0 0"
         l="${mount_length}" w="${mount_width}" h="${mount_height}" mass="1" rgba="${c_darkgray}"/>
 
     <!-- 前轮转向节（双层关节的第一层）：
-         base_link  revolute(绕 z, ±0.5rad)  steer_front_*_link  continuous(绕 y)  wheel_front_*_link
+         chassis_center  revolute(绕 z)  steer_front_*_link  continuous(绕 y)  wheel_front_*_link
          转向节原点放在 (wheel_x, wheel_y, 0)，其 z 轴正好穿过车轮中心，转向时轮心不移动。
          转向节本身没有几何，但 Gazebo 会丢弃无惯性 link（并把子 link 焊死到父 link），
          所以必须给一个很小的惯性。 -->
@@ -419,7 +424,7 @@
             </inertial>
         </link>
         <joint name="${name}_joint" type="revolute">
-            <parent link="base_link"/>
+            <parent link="chassis_center"/>
             <child link="${name}_link"/>
             <origin xyz="${x} ${y} 0" rpy="0 0 0"/>
             <axis xyz="0 0 1"/>
@@ -433,7 +438,7 @@
     <xacro:steer_knuckle name="steer_front_right" x="${wheel_x}" y="${-wheel_y}"/>
 
     <!-- 四个车轮（连续旋转关节）。hub_y：左轮 +，右轮 -
-         前轮：挂在转向节下，原点相对转向节为 0；后轮：直接挂在 base_link 下 -->
+         前轮挂在转向节下，后轮挂在车体中心坐标系下 -->
     <xacro:wheel name="wheel_front_left"  x="0" y="0" hub_y="${wheel_width/2 + hub_width/2}"
                  parent="steer_front_left_link"/>
     <xacro:wheel name="wheel_front_right" x="0" y="0" hub_y="${-(wheel_width/2 + hub_width/2)}"
@@ -514,26 +519,26 @@
         <inertial>
             <origin xyz="0 0 ${hex_height/2}" rpy="0 0 0"/>
             <mass value="15"/>
-            <inertia ixx="${(15/12)*(frame_width*frame_width + hex_height*hex_height)}" ixy="0" ixz="0"
-                     iyy="${(15/12)*(frame_total_length*frame_total_length + hex_height*hex_height)}" iyz="0"
-                     izz="${(15/12)*(frame_total_length*frame_total_length + frame_width*frame_width)}"/>
+            <inertia ixx="${(15/12)*(frame_outer_width*frame_outer_width + frame_total_height*frame_total_height)}" ixy="0" ixz="0"
+                     iyy="${(15/12)*(frame_total_length*frame_total_length + frame_total_height*frame_total_height)}" iyz="0"
+                     izz="${(15/12)*(frame_total_length*frame_total_length + frame_outer_width*frame_outer_width)}"/>
         </inertial>
     </link>
     <joint name="upper_frame_joint" type="fixed">
-        <parent link="base_link"/>
+        <parent link="chassis_center"/>
         <child link="upper_frame_link"/>
-        <origin xyz="0 0 ${frame_bottom_z}" rpy="0 0 0"/>
+        <origin xyz="${frame_center_x} 0 ${frame_bottom_z}" rpy="0 0 0"/>
     </joint>
 
     <!-- 六、四个摄像头（装在顶部四条横梁正中间的上方，镜头朝外、无下俯） -->
-    <xacro:camera name="camera_front" x="${hex_half_top}"  y="0"                z="${frame_top_z + pillar_cross/2 + 0.014}" yaw="0"/>
-    <xacro:camera name="camera_rear"  x="${-hex_half_top}" y="0"                z="${frame_top_z + pillar_cross/2 + 0.014}" yaw="${pi}"/>
-    <xacro:camera name="camera_left"  x="0"                y="${frame_half_w}"  z="${frame_top_z + pillar_cross/2 + 0.014}" yaw="${pi/2}"/>
-    <xacro:camera name="camera_right" x="0"                y="${-frame_half_w}" z="${frame_top_z + pillar_cross/2 + 0.014}" yaw="${-pi/2}"/>
+    <xacro:camera name="camera_front" x="${hex_half_top}"  y="0"                z="${hex_height + pillar_cross/2 + 0.014}" yaw="0"/>
+    <xacro:camera name="camera_rear"  x="${-hex_half_top}" y="0"                z="${hex_height + pillar_cross/2 + 0.014}" yaw="${pi}"/>
+    <xacro:camera name="camera_left"  x="0"                y="${frame_half_w}"  z="${hex_height + pillar_cross/2 + 0.014}" yaw="${pi/2}"/>
+    <xacro:camera name="camera_right" x="0"                y="${-frame_half_w}" z="${hex_height + pillar_cross/2 + 0.014}" yaw="${-pi/2}"/>
 
     <!-- 七、顶部激光雷达（黑色底座 → 黑色连接杆 → 三段式雷达本体） -->
-    <xacro:fixed_cylinder name="lidar_base_link" parent="base_link"
-        xyz="0 0 ${frame_top_z + pillar_cross/2 + 0.005}" rpy="0 0 0"
+    <xacro:fixed_cylinder name="lidar_base_link" parent="upper_frame_link"
+        xyz="0 0 ${hex_height + pillar_cross/2 + 0.005}" rpy="0 0 0"
         r="0.0425" h="0.01" mass="0.3" rgba="${c_black}"/>
 
     <xacro:fixed_cylinder name="lidar_stand_link" parent="lidar_base_link"
@@ -621,8 +626,8 @@
     </joint>
 
     <!-- 八、定位天线（黑色底座 → 银色连接杆 → 蘑菇圆盘，位于前侧封闭半平台正中间） -->
-    <xacro:fixed_cylinder name="gnss_base_link" parent="base_link"
-        xyz="${hex_half_bottom + pent_top/2} ${frame_half_w/2} ${frame_bottom_z + hex_vert + pillar_cross/2 + 0.0035}" rpy="0 0 0"
+    <xacro:fixed_cylinder name="gnss_base_link" parent="upper_frame_link"
+        xyz="${hex_half_bottom + pent_top/2} ${frame_half_w/2} ${hex_vert + pillar_cross/2 + 0.0035}" rpy="0 0 0"
         r="0.0475" h="0.007" mass="0.3" rgba="${c_black}"/>
 
     <xacro:fixed_cylinder name="gnss_stand_link" parent="gnss_base_link"

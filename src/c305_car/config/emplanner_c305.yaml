@@ -20,7 +20,7 @@
     vehicle_height: 1.010
     max_steering_angle: 0.5
     collision_margin: 0.06
-    vehicle_base_to_rear: 0.720
+    vehicle_base_to_rear: 0.310
     map_frame_id: map
     robot_frame_id: base_link
     astar:
